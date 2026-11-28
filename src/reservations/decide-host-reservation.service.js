@@ -46,9 +46,14 @@ export function checkOutHostReservationService(host, id) {
             transactionId: payment.id, reservationId: id, tutorId: reservation.tutorId, providerId: host.id,
             type: 'host_net', amount: reservation.totalValue.minus(reservation.platformFeeAmount), status: 'approved',
         } });
-        await tx.notification.create({ data: {
-            userId: reservation.tutor.userId, type: 'reservation_checked_out', content: JSON.stringify({ reservationId: id }),
-        } });
+        // Fim da hospedagem para o Tutor (#554): chave do evento e referência à contratação, como os outros produtores
+        await notify(tx, {
+            type: 'reservation_checked_out',
+            recipients: [reservation.tutor.userId],
+            eventKey: `reservation_checked_out:${id}`,
+            reference: { type: 'contract', id },
+            data: { reservationId: id },
+        });
         return { id, status, checkedOutAt };
     });
 }
