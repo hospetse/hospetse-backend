@@ -529,6 +529,14 @@ Guarda de contratação por completude do perfil (Task #263, HSP-PBI-001-TSK-05)
 - \[provisório\] `src/contracts/` só existe enquanto `/service-requests` e `/checkout` não têm implementação real: responde `501` para quem passa pela guarda. As tasks de reserva e checkout trocam o handler pelo controller real, mantendo a guarda e chamando `assertCanContract` no service, como já faz o `/reservations` (#494).
 - Body e resposta de sucesso dessas duas rotas: definidos por essas tasks.
 
+## Modelo das solicitações de visita e passeio (#564)
+
+`service_requests` guarda solicitações de Pet Sitter e Pet Walker com ID próprio. O vínculo com `services` identifica o prestador e o tipo de serviço. A solicitação registra Tutor, pet, início e fim, o valor vigente do serviço, o endereço informado e a chave de idempotência por Tutor. O estado inicial é `requested` (aguardando aceite).
+
+O endereço é guardado como um objeto, e a lista de medicamentos fica separada das instruções de acesso. A tabela exige instruções quando o Tutor informa que estará ausente. A API deverá restringir o acesso do prestador ao endereço completo e às instruções ao dia do serviço, após a confirmação do pagamento, e ocultá-los após a conclusão.
+
+A criação pela API segue na #564. A disponibilidade precisa considerar essa tabela junto com as reservas existentes, e a lista de contratações e o pagamento precisam reconhecer o ID da solicitação. O aceite e a recusa seguem na #567.
+
 ## Solicitação de hospedagem: `POST /api/v1/reservations`
 
 O Tutor solicita hospedagem de um pet num serviço de um Host (Task #494, HSP-PBI-039-TSK-01). Passa pela guarda de contratação acima: só conta ativa com perfil `complete`.
