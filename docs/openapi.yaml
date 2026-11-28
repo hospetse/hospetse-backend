@@ -40,7 +40,7 @@ tags:
   - name: Administração
     description: Exigem o papel Administrador (#313)
   - name: Contratação
-    description: Exigem conta ativa e perfil complete (#263). service-requests e checkout seguem provisórias até as tasks de reserva e checkout
+    description: Exigem conta ativa e perfil completo (#263).
   - name: Pagamento
     description: Integração com o Stripe em modo de teste (ADR-016)
   - name: Conversa
@@ -1483,7 +1483,6 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
         '500': { $ref: '#/components/responses/InternalError' }
 
-  # shortcut: service-requests e checkout ainda não criam nada e respondem 501 para quem passa pela guarda; as tasks de reserva/checkout definem body e sucesso.
 
   # Pagamento da contratação (#530): JWT do usuário → conta e perfil aptos → JSON → controller.
   /api/v1/contracts/{id}/payment:
@@ -1667,8 +1666,8 @@ paths:
         Todas as contratações do Tutor autenticado (qualquer pet, prestador e status), da mais recente para a mais antiga
         (data da solicitação, com desempate por `id`). O Tutor vem só do JWT. Filtros por status e período ficam fora da Sprint 8.
         `type` vem do tipo do prestador: `hospedagem` (Host), `visita` (Pet Sitter) e `passeio` (Pet Walker).
-        `statusLabel` usa os nomes oficiais do Glossário (Estados da contratação). É a porta de entrada para pagar (#530),
-        acompanhar (#542) e conversar (#548).
+        Inclui as solicitações de visita e passeio da #564. As datas dessas solicitações usam o dia em `America/Sao_Paulo`.
+        `statusLabel` usa os nomes oficiais do Glossário (Estados da contratação).
       security:
         - userJwt: []
       parameters:
@@ -1696,14 +1695,47 @@ paths:
     post:
       tags: [Contratação]
       operationId: createServiceRequest
-      summary: Inicia uma solicitação de serviço (guarda da #263; criação provisória, a #494 substitui)
-      description: A regra também é conferida na camada de service. Consultar (GET) não passa pela guarda.
+      summary: Solicita uma visita ou um passeio (#564)
+      description: |
+        Cria uma solicitação `requested` e notifica o prestador. O preço vem do serviço no momento da criação.
+        Os horários do pedido usam `America/Sao_Paulo`. Para Pet Sitter, informe `endTime`.
+        Para Pet Walker, o fim é calculado com a duração configurada pelo prestador e `endTime` deve ser omitido.
+        O Tutor ausente precisa informar `accessInstructions`. Medicamentos só são aceitos quando o prestador oferece administração.
+        A resposta e a notificação omitem os dados privados do atendimento.
+      security:
+        - userJwt: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: A mesma intenção deve repetir a chave. A chave é única por Tutor.
+          schema: { type: string, pattern: '^[\w-]{1,100}$' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ServiceRequestInput' }
       responses:
+        '200':
+          description: Solicitação existente para a mesma intenção
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ServiceRequest' }
+        '201':
+          description: Solicitação criada em aguardando aceite
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ServiceRequest' }
+        '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/TokenInvalid' }
         '403': { $ref: '#/components/responses/ContractForbidden' }
         '404': { $ref: '#/components/responses/UserNotFound' }
+        '409':
+          description: Horário indisponível (PERIOD_UNAVAILABLE), pet ocupado (PET_ALREADY_BOOKED) ou chave usada para outro pedido (IDEMPOTENCY_KEY_REUSED)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
         '500': { $ref: '#/components/responses/InternalError' }
-        '501': { $ref: '#/components/responses/NotImplemented' }
 
   /api/v1/checkout:
     post:
@@ -2245,6 +2277,61 @@ components:
         endDate: '2026-11-13'
         notes: Toma remédio às 8h
 
+    ServiceRequestInput:
+      type: object
+      additionalProperties: false
+      required: [serviceId, petId, date, startTime, address]
+      properties:
+        serviceId: { type: string, format: uuid }
+        petId: { type: string, format: uuid }
+        date: { type: string, format: date }
+        startTime: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' }
+        endTime: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$', description: Obrigatório para visita e omitido para passeio }
+        address:
+          type: object
+          additionalProperties: false
+          required: [zipCode, street, number, neighborhood, city, state]
+          properties:
+            zipCode: { type: string, pattern: '^[0-9]{5}-?[0-9]{3}$' }
+            street: { type: string, minLength: 1, maxLength: 255 }
+            number: { type: string, minLength: 1, maxLength: 20 }
+            complement: { type: [string, 'null'], maxLength: 100 }
+            neighborhood: { type: string, minLength: 1, maxLength: 100 }
+            city: { type: string, minLength: 1, maxLength: 100 }
+            state: { type: string, pattern: '^[A-Za-z]{2}$' }
+        tutorAbsent: { type: boolean, default: false }
+        accessInstructions: { type: [string, 'null'], maxLength: 2000, description: Obrigatório quando o Tutor estiver ausente }
+        medications:
+          type: array
+          maxItems: 20
+          items:
+            type: object
+            additionalProperties: false
+            required: [type, times, duration, method]
+            properties:
+              type: { type: string, minLength: 1, maxLength: 255 }
+              times:
+                type: array
+                minItems: 1
+                maxItems: 24
+                items: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' }
+              duration: { type: string, minLength: 1, maxLength: 255 }
+              method: { type: string, minLength: 1, maxLength: 255 }
+    ServiceRequest:
+      type: object
+      additionalProperties: false
+      required: [id, status, providerId, providerType, serviceId, petId, startsAt, endsAt, totalValue, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, example: requested }
+        providerId: { type: string, format: uuid }
+        providerType: { type: string, enum: [pet_sitter, pet_walker] }
+        serviceId: { type: string, format: uuid }
+        petId: { type: string, format: uuid }
+        startsAt: { type: string, format: date-time }
+        endsAt: { type: string, format: date-time }
+        totalValue: { type: number, description: Preço registrado na criação }
+        createdAt: { type: string, format: date-time }
     Reservation:
       type: object
       properties:

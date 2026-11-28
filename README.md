@@ -526,16 +526,29 @@ Guarda de contratação por completude do perfil (Task #263, HSP-PBI-001-TSK-05)
 
 **Pendências:**
 
-- \[provisório\] `src/contracts/` só existe enquanto `/service-requests` e `/checkout` não têm implementação real: responde `501` para quem passa pela guarda. As tasks de reserva e checkout trocam o handler pelo controller real, mantendo a guarda e chamando `assertCanContract` no service, como já faz o `/reservations` (#494).
-- Body e resposta de sucesso dessas duas rotas: definidos por essas tasks.
+- \[provisório\] O `POST /api/v1/checkout` responde `501` para quem passa pela guarda. O contrato de sucesso dessa rota será definido na implementação.
 
-## Modelo das solicitações de visita e passeio (#564)
+## Solicitação de visita ou passeio: `POST /api/v1/service-requests` (#564)
 
 `service_requests` guarda solicitações de Pet Sitter e Pet Walker com ID próprio. O vínculo com `services` identifica o prestador e o tipo de serviço. A solicitação registra Tutor, pet, início e fim, o valor vigente do serviço, o endereço informado e a chave de idempotência por Tutor. O estado inicial é `requested` (aguardando aceite).
 
-O endereço é guardado como um objeto, e a lista de medicamentos fica separada das instruções de acesso. A tabela exige instruções quando o Tutor informa que estará ausente. A API deverá restringir o acesso do prestador ao endereço completo e às instruções ao dia do serviço, após a confirmação do pagamento, e ocultá-los após a conclusão.
+Envie `Idempotency-Key` e informe `serviceId`, `petId`, `date` (`YYYY-MM-DD`), `startTime` (`HH:mm`) e `address` estruturado, como no perfil do Tutor. O servidor usa `America/Sao_Paulo`. Para Pet Sitter, informe `endTime` no mesmo dia `[assunção, #564]`. Para Pet Walker, o servidor calcula o fim com a duração cadastrada. O valor da visita ou do passeio vem do serviço e fica registrado na solicitação.
 
-A criação pela API segue na #564. A disponibilidade precisa considerar essa tabela junto com as reservas existentes, e a lista de contratações e o pagamento precisam reconhecer o ID da solicitação. O aceite e a recusa seguem na #567.
+O serviço confere o pet ativo do Tutor, a compatibilidade, a aprovação do prestador, a área pelo endereço e a disponibilidade. Solicitações pendentes aparecem em **Minhas contratações** e entram na agenda quando passam para um estado que ocupa o período. A criação e a notificação `service_request_created` são gravadas na mesma transação.
+
+`tutorAbsent: true` exige `accessInstructions`. Em `medications`, cada item tem `type`, `times`, `duration` e `method`. O prestador precisa oferecer administração para aceitar esse campo com itens. Endereço, instruções e medicamentos ficam fora da resposta, da listagem e da notificação. A liberação ao prestador após o pagamento e no dia do serviço, com ocultação ao final, segue no fluxo da #570.
+
+| Status | `code` | Caso |
+| --- | --- | --- |
+| `201` | — | Solicitação criada em `requested` |
+| `200` | — | Reenvio da mesma intenção com a mesma chave |
+| `400` | `VALIDATION_ERROR` | Campos inválidos, pet inelegível, serviço inexistente ou prestador inelegível |
+| `401` / `404` | `TOKEN_INVALID` / `USER_NOT_FOUND` | Autenticação igual ao `/me` |
+| `403` | `PROFILE_INCOMPLETE` / `ACCOUNT_RESTRICTED` | Tutor sem perfil completo ou conta restrita |
+| `409` | `PERIOD_UNAVAILABLE` / `PET_ALREADY_BOOKED` / `IDEMPOTENCY_KEY_REUSED` | Horário indisponível, pet ocupado ou chave de outra intenção |
+| `500` | `INTERNAL_ERROR` | Falha inesperada |
+
+O aceite e a recusa seguem na #567. O pagamento da solicitação com ID próprio e o vínculo no feed de notificações dependem da integração com os fluxos de pagamento e notificações.
 
 ## Solicitação de hospedagem: `POST /api/v1/reservations`
 
