@@ -13,5 +13,5 @@ export const CONTRACT_STATUS_LABELS = {
     cancelled: 'Cancelada',
 };
 
-// Tipo da contratação pelo tipo do prestador: visita e passeio entram sem mudar o contrato quando a #564 criar os registros
+// Tipo da contratação pelo tipo do prestador.
 export const CONTRACT_TYPES = { hotel: 'hospedagem', pet_sitter: 'visita', pet_walker: 'passeio' };

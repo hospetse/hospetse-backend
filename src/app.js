@@ -20,6 +20,7 @@ import { addCareDocumentController, addCarePhotoController, addHostDocumentContr
 import { uploadFile } from './middlewares/upload-file.js';
 import { searchHostsController } from './hosts/host-search.controller.js';
 import { getCareAvailabilityController, saveCareAvailabilityController, searchCareProvidersController } from './providers/care-availability.controller.js';
+import { createServiceRequestController } from './providers/service-request.controller.js';
 import { blockPeriodController, getAgendaController, unblockDayController } from './hosts/agenda.controller.js';
 import { requireCanContract } from './middlewares/can-contract.js';
 import { requireAdmin } from './middlewares/admin-only.js';
@@ -130,6 +131,7 @@ app.delete('/api/v1/me/pets/:id', deletePetController);
 
 // Solicitação de hospedagem (HSP-PBI-039-TSK-01 #494). Ordem: JWT do usuário → conta e perfil aptos → leitura do JSON → controller.
 app.post('/api/v1/reservations', express.json(), createReservationController);
+app.post('/api/v1/service-requests', express.json(), createServiceRequestController);
 app.patch('/api/v1/reservations/:id/check-in', express.json(), checkInHostReservationController);
 
 // Pagamento da contratação (HSP-PBI-067-TSK-01 #530). Ordem: JWT do usuário → conta e perfil aptos → JSON → controller.
@@ -176,7 +178,7 @@ app.post('/api/v1/me/host/agenda/blocks', express.json(), blockPeriodController)
 app.delete('/api/v1/me/host/agenda/blocks/:id', unblockDayController);
 
 // Contratação (TSK-05 #263). Ordem: JWT do usuário → conta e perfil aptos → controller (provisório, responde 501).
-for (const path of CONTRACT_PATHS.filter((path) => path !== '/api/v1/reservations')) app.post(path, startContractController);
+app.post('/api/v1/checkout', startContractController);
 
 // Rota inexistente fora do /api/v1 (dentro dele, sem token, o 401 vem antes): JSON em vez da página HTML do Express.
 app.use((req, res) => {

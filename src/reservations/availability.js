@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { AppError } from '../lib/app-error.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -43,8 +44,14 @@ export async function assertVacancy(tx, hostId, startDate, endDate) {
     }
 }
 
-// Um pet não fica em duas hospedagens ao mesmo tempo, mesmo em Hosts diferentes (#488)
+// Um pet não tem outra contratação durante os dias ocupados pela hospedagem.
 export async function assertPetFree(tx, petId, startDate, endDate) {
     const busy = await tx.reservation.count({ where: { petId, status: { in: OCCUPYING }, ...overlaps(startDate, endDate) } });
     if (busy) throw new AppError('O pet já tem hospedagem nesse período', 409, 'PET_ALREADY_BOOKED');
+    const [{ serviceBooking }] = await tx.$queryRaw`SELECT EXISTS (
+        SELECT 1 FROM service_requests WHERE pet_id = ${petId}::uuid AND status IN (${Prisma.join(OCCUPYING)})
+          AND starts_at < (${endDate.toISOString().slice(0, 10)}::date::timestamp AT TIME ZONE 'America/Sao_Paulo')
+          AND ends_at > (${startDate.toISOString().slice(0, 10)}::date::timestamp AT TIME ZONE 'America/Sao_Paulo')
+    ) AS "serviceBooking"`;
+    if (serviceBooking) throw new AppError('O pet já tem visita ou passeio nesse período', 409, 'PET_ALREADY_BOOKED');
 }
