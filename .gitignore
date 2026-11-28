@@ -4,3 +4,6 @@ node_modules/
 .DS_Store
 .agents
 prisma/load/output/
+
+# Saída do preparo do teste de carga (#578): tokens e chave do teste
+load/output/

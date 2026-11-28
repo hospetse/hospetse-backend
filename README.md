@@ -87,7 +87,7 @@ npm run load:generate -- --clean-only   # só limpa
 | Hosts | `hotel`, `approved` e `active` (aparecem na busca), capacidade de 1 a 10, uma diária de R$ 40 a R$ 250 e até 5 dias bloqueados nos próximos 90 |
 | Endereços | 10 cidades fixas, para a busca por cidade encontrar Hosts |
 | Reservas | `requested`, `awaiting_payment`, `accepted`, `rejected`, `checked_in` e `completed`, com datas coerentes com o status, pet compatível com o Host e preço da diária. As que ocupam vaga respeitam a capacidade do Host e não põem o mesmo pet em dois lugares no mesmo dia |
-| Conversas | Entre Tutor e Host, com 2 a 10 mensagens |
+| Conversas | 2 a 10 mensagens cada. Metade é de uma reserva (#548), usada pelo k6; a outra metade é de antes da solicitação (RN-15, sem reserva), que a API ainda não atende |
 
 Volumes de referência numa máquina de desenvolvimento, com os padrões: 11.000 usuários, 10.000 Tutores, cerca de 20.000 pets, 1.000 Hosts, 20.000 reservas, 2.000 conversas e cerca de 12.000 mensagens, em cerca de 5 s.
 
@@ -95,6 +95,55 @@ Volumes de referência numa máquina de desenvolvimento, com os padrões: 11.000
 
 - Pet Sitter e Pet Walker entram quando o modelo deles existir (#341).
 - Pagamentos (`payment_transactions`) e registro financeiro (`financial_entries`, #528) ainda não são gerados. A limpeza já usa `TRUNCATE`, que funciona com o trigger que recusa DELETE nessa tabela.
+
+## Teste de carga (#578)
+
+Script k6 (`load/carga.js`) com 1 escrita para cada 2 leituras na taxa de pico do RNF-DES-04 (116 escritas/s e 231 leituras/s por 10 min), com as metas de `docs/arquitetura/rnf-capacidade.md` como thresholds: se uma meta é ultrapassada, o k6 termina com código **99**. Tudo roda em Docker na máquina local (`load/docker-compose.yml`): banco `hospetse_load`, API com **1 vCPU e 1 GB** (a imagem do `Dockerfile` não copia o `.env`) e k6 1.0.0. Nenhuma requisição vai para o Railway nem para o Stripe: o script recusa `BASE_URL` fora de `localhost`, `127.0.0.1` e `api`, e nenhum cenário chama o pagamento.
+
+```bash
+# 1. Banco de carga e massa de dados (#577)
+docker compose -f load/docker-compose.yml up -d db
+export LOAD_DATABASE_URL=postgresql://postgres:load@localhost:55433/hospetse_load
+DATABASE_URL=$LOAD_DATABASE_URL npx prisma migrate deploy
+npm run load:generate -- --tutors=5000 --hosts=500 --reservations=30000 --conversations=5000
+
+# 2. Tokens e dados do k6 (load/output/, fora do git)
+npm run load:prepare
+
+# 3. API de carga com a chave do teste
+export JWT_PUBLIC_KEY="$(cat load/output/jwt-public.pem)"
+docker compose -f load/docker-compose.yml up -d --build api
+
+# 4. Conferir o script: 5% da taxa por 30 s. Saída 0 = todas as metas ok; 99 = alguma meta ultrapassada
+SCALE=0.05 DURATION=30s docker compose -f load/docker-compose.yml run --rm k6
+echo $?
+```
+
+Execução oficial (#579), com a máquina livre: pico por 10 min.
+
+```bash
+docker compose -f load/docker-compose.yml run --rm k6
+echo $?
+```
+
+Ao terminar, desligar tudo e apagar o banco de carga:
+
+```bash
+docker compose -f load/docker-compose.yml down -v
+```
+
+| Escrita (116/s) | Peso | Leitura (231/s) | Peso |
+| --- | --- | --- | --- |
+| Enviar mensagem (WebSocket `/ws`) | 40 | Busca de Hosts | 35 |
+| Criar solicitação | 15 | Detalhe do Host | 25 |
+| Aceitar (70%) ou recusar (30%) | 15 | Histórico do chat | 15 |
+| Cadastrar pet | 5 | Acompanhamento | 15 |
+| | | Minhas contratações | 10 |
+
+- **Registrar rotina** (25% das escritas no `rnf-capacidade.md`) fica de fora até a rota existir (#539); o peso dela é dividido entre as outras escritas.
+- **Erro (RNF-DES-07):** conta 5xx, timeout e falha de conexão. Respostas da regra de negócio são esperadas: 409 na solicitação e na decisão (sem vaga, período bloqueado, já decidida) e `CONVERSATION_CLOSED` no chat (a recusa durante o teste encerra a conversa).
+- **`dropped_iterations` tem que ser 0:** se o k6 descarta iterações, a proporção e a taxa não foram entregues.
+- **A máquina precisa estar livre:** o k6, a API e o banco dividem a CPU. Com a máquina ocupada (carga média acima do número de núcleos), o resultado piora e não vale como medição. Feche navegador e IDE antes da execução oficial.
 
 ## Pré-requisitos
 
