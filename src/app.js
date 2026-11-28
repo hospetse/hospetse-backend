@@ -33,6 +33,7 @@ import { getContractPaymentController, payContractController } from './payments/
 import { listMessagesController, openConversationController } from './conversations/conversation.controller.js';
 import { listMyContractsController } from './contracts/my-contracts.controller.js';
 import { getContractTimelineController } from './contracts/timeline.controller.js';
+import { listMyNotificationsController } from './notifications/notification.controller.js';
 
 // Tempo máximo que /health/ready espera pela verificação do banco.
 export const READY_TIMEOUT_MS = 2000;
@@ -147,6 +148,9 @@ app.get('/api/v1/me/contracts', listMyContractsController);
 
 // Acompanhamento da contratação (HSP-PBI-052-TSK-01 #542). Ordem: JWT do usuário → controller (só o Tutor da contratação).
 app.get('/api/v1/contracts/:id/timeline', getContractTimelineController);
+
+// Notificações do usuário (HSP-PBI-064-TSK-02 #555). Ordem: JWT do usuário → controller (só as do próprio usuário).
+app.get('/api/v1/me/notifications', listMyNotificationsController);
 
 // Solicitações recebidas pelo Host (HSP-PBI-041-TSK-01 #485). Ordem: JWT do usuário → controller (exige ser Host).
 app.get('/api/v1/me/host/reservations', listHostReservationsController);
