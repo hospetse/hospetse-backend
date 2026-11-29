@@ -2455,6 +2455,95 @@ paths:
         '500': { $ref: '#/components/responses/InternalError' }
         '501': { $ref: '#/components/responses/NotImplemented' }
 
+  /api/v1/service-requests/{id}/start:
+    patch:
+      tags: [Provider]
+      operationId: startServiceRequest
+      summary: Registra o início de visita ou passeio (#570)
+      description: Só o cuidador destinatário pode iniciar uma contratação confirmada na data do serviço em America/Sao_Paulo.
+      security: [{ userJwt: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [file, latitude, longitude]
+              properties:
+                file: { type: string, format: binary, description: Foto JPEG, PNG ou WebP de até 5 MB }
+                latitude: { type: number, minimum: -90, maximum: 90 }
+                longitude: { type: number, minimum: -180, maximum: 180 }
+      responses:
+        '200': { $ref: '#/components/responses/ServiceExecutionResult' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/TokenInvalid' }
+        '403': { description: Cuidador não aprovado ou inativo }
+        '404': { description: Solicitação inexistente ou indisponível para o usuário }
+        '409': { description: Contratação fora do estado ou da data de início }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { description: Armazenamento indisponível }
+
+  /api/v1/service-requests/{id}/finish:
+    patch:
+      tags: [Provider]
+      operationId: finishServiceRequest
+      summary: Registra o fim de visita ou passeio e o valor líquido (#570)
+      description: Só o cuidador destinatário pode concluir um serviço em andamento. A conclusão, o lançamento e a notificação são gravados na mesma transação.
+      security: [{ userJwt: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [file, latitude, longitude]
+              properties:
+                file: { type: string, format: binary, description: Foto JPEG, PNG ou WebP de até 5 MB }
+                latitude: { type: number, minimum: -90, maximum: 90 }
+                longitude: { type: number, minimum: -180, maximum: 180 }
+                observations: { type: string, maxLength: 1000 }
+      responses:
+        '200': { $ref: '#/components/responses/ServiceExecutionResult' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/TokenInvalid' }
+        '403': { description: Cuidador não aprovado ou inativo }
+        '404': { description: Solicitação inexistente ou indisponível para o usuário }
+        '409': { description: Serviço fora de andamento, sem taxa histórica ou sem pagamento aprovado }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { description: Armazenamento indisponível }
+
+  /api/v1/service-requests/{id}/access:
+    get:
+      tags: [Provider]
+      operationId: getServiceRequestAccess
+      summary: Consulta os dados de acesso no dia do serviço (#570)
+      description: Só o cuidador destinatário pode consultar os dados de uma contratação confirmada ou em andamento na data do serviço.
+      security: [{ userJwt: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Dados privados necessários para o atendimento
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [address, phone, accessInstructions]
+                properties:
+                  address: { type: object }
+                  phone: { type: [string, 'null'] }
+                  accessInstructions: { type: [string, 'null'] }
+        '401': { $ref: '#/components/responses/TokenInvalid' }
+        '403': { description: Cuidador não aprovado ou inativo }
+        '404': { description: Solicitação inexistente ou acesso indisponível }
+        '500': { $ref: '#/components/responses/InternalError' }
+
 components:
   securitySchemes:
     userJwt:
@@ -3502,6 +3591,17 @@ components:
       schema: { type: string, format: uuid }
 
   responses:
+    ServiceExecutionResult:
+      description: Etapa registrada
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [id, status, recordedAt]
+            properties:
+              id: { type: string, format: uuid }
+              status: { type: string, enum: [checked_in, completed] }
+              recordedAt: { type: string, format: date-time }
     ValidationError:
       description: Todos os campos inválidos
       content:
