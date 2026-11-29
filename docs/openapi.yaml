@@ -892,6 +892,76 @@ paths:
           description: Reserva não confirmada ou já registrada (RESERVATION_NOT_CONFIRMED), ou data de início ainda não atingida (CHECK_IN_TOO_EARLY).
         '500': { $ref: '#/components/responses/InternalError' }
 
+  /api/v1/reservations/{id}/activities:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Host]
+      operationId: createReservationActivities
+      summary: Registra a rotina diária da hospedagem (#539)
+      description: |
+        Só o Host responsável, com a hospedagem em andamento (`checked_in`, entre o check-in e o check-out).
+        Cada campo vira um item com o mesmo `registeredAt`; o autor vem do `sub` do JWT.
+        Passeio e banho são opcionais. A medicação é obrigatória quando a solicitação informou `medications`.
+        Os erros de formato e os que dependem da reserva saem juntos em `details`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ActivityInput' }
+      responses:
+        '201':
+          description: Registro gravado.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reservationId, registeredAt, items]
+                properties:
+                  reservationId: { type: string, format: uuid }
+                  registeredAt: { type: string, format: date-time }
+                  items: { type: array, items: { $ref: '#/components/schemas/Activity' } }
+        '400':
+          description: Campos obrigatórios, condicionais ou fora do contrato, todos de uma vez.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ValidationError' }
+        '401': { $ref: '#/components/responses/TokenInvalid' }
+        '403': { $ref: '#/components/responses/NotHost' }
+        '404':
+          description: Reserva inexistente ou de outro Host.
+        '409':
+          description: Hospedagem fora do período entre check-in e check-out (RESERVATION_NOT_IN_PROGRESS).
+        '500': { $ref: '#/components/responses/InternalError' }
+    get:
+      tags: [Host, Contratação]
+      operationId: listReservationActivities
+      summary: Consulta a rotina diária da hospedagem (#539)
+      description: Host ou Tutor da reserva, só leitura. Ordem cronológica; os itens do mesmo registro saem na ordem dos campos. Não recebe parâmetros de consulta.
+      responses:
+        '200':
+          description: Registros da hospedagem.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reservationId, items]
+                properties:
+                  reservationId: { type: string, format: uuid }
+                  items: { type: array, items: { $ref: '#/components/schemas/Activity' } }
+        '400':
+          description: Parâmetro de consulta fora do contrato.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ValidationError' }
+        '401': { $ref: '#/components/responses/TokenInvalid' }
+        '404':
+          description: Reserva inexistente, ou o usuário não é o Host nem o Tutor dela.
+        '500': { $ref: '#/components/responses/InternalError' }
+
   /api/v1/me/host/reservations/{id}/accept:
     post:
       tags: [Host]
@@ -2308,12 +2378,17 @@ components:
         startDate: { type: string, format: date, description: Dia da entrada; hoje ou depois (dia em UTC) }
         endDate: { type: string, format: date, description: Dia da saída; depois de startDate. Noites = endDate - startDate }
         notes: { type: [string, 'null'], maxLength: 1000, description: Observações do Tutor para o Host }
+        medications:
+          type: [string, 'null']
+          maxLength: 1000
+          description: Medicamentos que o pet toma na hospedagem (#539). Preenchido, o Host precisa registrar a medicação na rotina diária
       example:
         serviceId: 7a0b5c3d-1e2f-4a6b-8c9d-0e1f2a3b4c5d
         petId: 2c1d0e9f-8a7b-4c6d-9e5f-1a2b3c4d5e6f
         startDate: '2026-11-10'
         endDate: '2026-11-13'
         notes: Toma remédio às 8h
+        medications: Apoquel 16 mg às 8h
 
     Reservation:
       type: object
@@ -2328,7 +2403,42 @@ components:
         dailyPrice: { type: number, description: Diária no momento da solicitação (snapshot) }
         totalValue: { type: number, description: dailyPrice × noites (snapshot) }
         notes: { type: [string, 'null'] }
+        medications: { type: [string, 'null'] }
         createdAt: { type: string, format: date-time }
+
+    ActivityInput:
+      type: object
+      additionalProperties: false
+      required: [activities, feeding, behavior]
+      properties:
+        activities: { type: string, maxLength: 1000, description: Descrição das atividades do dia }
+        feeding: { type: string, maxLength: 1000 }
+        behavior: { type: string, maxLength: 1000 }
+        walk: { type: string, maxLength: 1000, description: Opcional }
+        bath: { type: string, maxLength: 1000, description: Opcional }
+        medication:
+          type: object
+          additionalProperties: false
+          required: [description, administeredAt]
+          description: Obrigatória quando a solicitação informou medicamentos
+          properties:
+            description: { type: string, maxLength: 1000 }
+            administeredAt: { type: string, format: date-time, description: Com fuso; entre o check-in e agora }
+      example:
+        activities: Brincou no pátio 40 min
+        feeding: Comeu 200 g de ração
+        behavior: Calmo
+        medication: { description: 'Apoquel, 1 comprimido', administeredAt: '2026-11-29T19:00:00-03:00' }
+
+    Activity:
+      type: object
+      required: [id, type, description, administeredAt, registeredAt]
+      properties:
+        id: { type: string, format: uuid }
+        type: { type: string, enum: [activities, feeding, behavior, walk, bath, medication] }
+        description: { type: [string, 'null'] }
+        administeredAt: { type: [string, 'null'], format: date-time, description: Só na medicação }
+        registeredAt: { type: string, format: date-time }
 
     HostReservation:
       type: object
@@ -2341,6 +2451,7 @@ components:
         dailyPrice: { type: [number, 'null'], description: Diária no momento da solicitação (snapshot) }
         totalValue: { type: number, description: Valor total no momento da solicitação (snapshot) }
         notes: { type: [string, 'null'] }
+        medications: { type: [string, 'null'], description: Medicamentos informados pelo Tutor (#539) }
         createdAt: { type: string, format: date-time }
         checkedInAt: { type: string, format: date-time, description: Presente após um check-in registrado }
         tutor:
