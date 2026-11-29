@@ -2,7 +2,7 @@ import { isRealDate } from '../lib/date.js';
 import { checkQueryFields, isSingleValue, parsePagination } from '../lib/query.js';
 import { PET_SIZES, PET_SPECIES } from '../pets/pet-policy.js';
 
-const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
+export const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const text = (value) => typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 100;
 const price = (value) => typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 99999999.99 && /^\d+(\.\d{1,2})?$/.test(String(value));

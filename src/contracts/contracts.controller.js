@@ -1,8 +1,7 @@
 import { AppError } from '../lib/app-error.js';
 import { startContractService } from './contracts.service.js';
 
-// Camada HTTP provisória de reservations, service-requests e checkout (TSK-05 #263).
-// shortcut: responde 501 depois das guardas; trocar pelo controller real (#494 e tasks de reserva/checkout), mantendo as guardas.
+// shortcut: checkout responde 501 depois das guardas (#263), até ganhar um controller próprio.
 export function startContractController(req, res) {
     try {
         startContractService(req.user);

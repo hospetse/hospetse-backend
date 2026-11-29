@@ -4,13 +4,14 @@ import { prisma } from '../lib/prisma.js';
 import { OCCUPYING } from '../reservations/availability.js';
 import { acceptsSql } from '../hosts/host-search.service.js';
 
-const asTime = (value) => new Date(`1970-01-01T${value}:00.000Z`);
+export const asTime = (value) => new Date(`1970-01-01T${value}:00.000Z`);
 const timeText = (value) => value.toISOString().slice(11, 16);
+export const careInstant = (date, time) => Prisma.sql`((${date}::date + ${time}::time) AT TIME ZONE 'America/Sao_Paulo')`;
 const localDateTime = new Intl.DateTimeFormat('en-US', {
     timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit',
     hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
 });
-const localStamp = (value) => {
+export const localStamp = (value) => {
     const parts = Object.fromEntries(localDateTime.formatToParts(value).map(({ type, value: part }) => [type, part]));
     return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}.${String(value.getUTCMilliseconds()).padStart(3, '0')}`;
 };
@@ -28,15 +29,24 @@ async function busyIntervals(providerId, date) {
     // shortcut: três dias UTC cobrem o dia local; calcular limites UTC exatos se o volume de reservas crescer.
     const from = new Date(day.getTime() - 86400000);
     const through = new Date(day.getTime() + 2 * 86400000);
-    const rows = await prisma.reservation.findMany({
-        where: { service: { providerId }, status: { in: OCCUPYING }, startDate: { lt: through }, endDate: { gt: from } },
-        select: { startDate: true, endDate: true }, orderBy: { startDate: 'asc' },
-    });
+    const where = { service: { providerId }, status: { in: OCCUPYING } };
+    const [reservations, requests] = await Promise.all([
+        prisma.reservation.findMany({
+            where: { ...where, startDate: { lt: through }, endDate: { gt: from } },
+            select: { startDate: true, endDate: true },
+        }),
+        prisma.serviceRequest.findMany({
+            where: { ...where, startsAt: { lt: through }, endsAt: { gt: from } },
+            select: { startsAt: true, endsAt: true },
+        }),
+    ]);
+    const rows = [...requests, ...reservations.map(({ startDate, endDate }) => ({ startsAt: startDate, endsAt: endDate }))];
+    rows.sort((a, b) => a.startsAt - b.startsAt);
     const startOfDay = `${date}T00:00:00.000`;
     const endOfDay = `${new Date(day.getTime() + 86400000).toISOString().slice(0, 10)}T00:00:00.000`;
-    return rows.flatMap(({ startDate, endDate }) => {
-        const start = localStamp(startDate);
-        const end = localStamp(endDate);
+    return rows.flatMap(({ startsAt, endsAt }) => {
+        const start = localStamp(startsAt);
+        const end = localStamp(endsAt);
         if (start >= endOfDay || end <= startOfDay) return [];
         return [{ startTime: start < startOfDay ? '00:00' : start.slice(11, 16), endTime: end >= endOfDay ? '24:00' : end.slice(11, 16) }];
     });
@@ -100,8 +110,11 @@ export async function searchCareProviders({ providerType, city, neighborhood, da
         conditions.push(Prisma.sql`NOT EXISTS (
             SELECT 1 FROM reservations r JOIN services booked ON booked.id = r.service_id
             WHERE booked.provider_id = p.id AND r.status IN (${Prisma.join(OCCUPYING)})
-              AND r.start_date < ((${date}::date + ${endTime}::time) AT TIME ZONE 'America/Sao_Paulo')
-              AND r.end_date > ((${date}::date + ${startTime}::time) AT TIME ZONE 'America/Sao_Paulo'))`);
+              AND r.start_date < ${careInstant(date, endTime)} AND r.end_date > ${careInstant(date, startTime)}
+            UNION ALL
+            SELECT 1 FROM service_requests r JOIN services booked ON booked.id = r.service_id
+            WHERE booked.provider_id = p.id AND r.status IN (${Prisma.join(OCCUPYING)})
+              AND r.starts_at < ${careInstant(date, endTime)} AND r.ends_at > ${careInstant(date, startTime)})`);
     }
     const where = Prisma.sql`FROM services s JOIN providers p ON p.id = s.provider_id
         LEFT JOIN pet_walker_details w ON w.provider_id = p.id WHERE ${Prisma.join(conditions, ' AND ')}`;

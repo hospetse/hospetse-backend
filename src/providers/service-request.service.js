@@ -1,0 +1,136 @@
+import { isDeepStrictEqual } from 'node:util';
+import { AppError } from '../lib/app-error.js';
+import { prisma } from '../lib/prisma.js';
+import { notify } from '../notifications/notification.service.js';
+import { OCCUPYING, overlaps } from '../reservations/availability.js';
+import { accepts } from '../reservations/create-reservation.service.js';
+import { assertCanContract } from '../users/profile-policy.js';
+import { asTime, careInstant, localStamp } from './care-availability.service.js';
+
+const REQUEST_FIELDS = {
+    id: true, status: true, serviceId: true, petId: true, startsAt: true, endsAt: true, totalValue: true, createdAt: true,
+    service: { select: { provider: { select: { id: true, providerType: true } } } },
+};
+
+async function replay(db, tutorId, data) {
+    const saved = await db.serviceRequest.findUnique({
+        where: { tutorId_idempotencyKey: { tutorId, idempotencyKey: data.idempotencyKey } },
+        select: { ...REQUEST_FIELDS, serviceAddress: true, tutorAbsent: true, accessInstructions: true, medications: true },
+    });
+    if (!saved) return null;
+    // O fim do passeio é derivado da configuração vigente na criação, então fica fora da comparação do reenvio.
+    const endTime = saved.service.provider.providerType === 'pet_sitter' ? localStamp(saved.endsAt).slice(11, 16) : undefined;
+    if (saved.serviceId !== data.serviceId || saved.petId !== data.petId || endTime !== data.endTime
+        || localStamp(saved.startsAt).slice(0, 16) !== `${data.date}T${data.startTime}`
+        || saved.tutorAbsent !== data.tutorAbsent || saved.accessInstructions !== data.accessInstructions
+        || !isDeepStrictEqual(saved.serviceAddress, data.serviceAddress) || !isDeepStrictEqual(saved.medications, data.medications)) {
+        throw new AppError('Idempotency-Key já usada em outra solicitação', 409, 'IDEMPOTENCY_KEY_REUSED');
+    }
+    return { request: saved, created: false };
+}
+
+function validateSelection(service, pet, data) {
+    const details = [];
+    const invalid = (field, message) => details.push({ field, message });
+    if (!service) invalid('serviceId', 'serviço não encontrado ou indisponível');
+    if (!pet) invalid('petId', 'pet não encontrado');
+    if (service) {
+        const { provider } = service;
+        if (pet) {
+            if (!accepts(provider.acceptedSpecies, pet.petSpecies)) invalid('petId', 'espécie não aceita pelo prestador');
+            if (!accepts(provider.acceptedSizes, pet.petSize)) invalid('petId', 'porte não aceito pelo prestador');
+            if (!accepts(provider.acceptedBreeds, pet.petBreed)) invalid('petId', 'raça não aceita pelo prestador');
+        }
+        if (provider.serviceCity?.toLowerCase() !== data.serviceAddress.city.toLowerCase()
+            || !accepts(provider.serviceNeighborhoods, data.serviceAddress.neighborhood)) invalid('address', 'fora da área de atendimento');
+        if (data.medications.length && !provider.administersMedication) invalid('medications', 'o prestador não oferece administração de medicamentos');
+        if (provider.providerType === 'pet_sitter' && data.endTime === undefined) invalid('endTime', 'obrigatório para visita');
+        if (provider.providerType === 'pet_walker') {
+            if (data.endTime !== undefined) invalid('endTime', 'o fim do passeio é calculado pelo servidor');
+            if (!provider.petWalkerDetail?.durationWalk) invalid('serviceId', 'passeio sem duração configurada');
+        }
+    }
+    if (details.length) throw new AppError('Payload inválido', 400, 'VALIDATION_ERROR', details);
+}
+
+async function requestPeriod(tx, provider, { date, startTime, endTime }) {
+    const [{ startsAt, visitEnd }] = await tx.$queryRaw`SELECT ${careInstant(date, startTime)} AS "startsAt",
+        ${careInstant(date, endTime ?? null)} AS "visitEnd"`;
+    if (startsAt < new Date()) {
+        throw new AppError('Payload inválido', 400, 'VALIDATION_ERROR', [{ field: 'startTime', message: 'não pode estar no passado' }]);
+    }
+    const endsAt = visitEnd ?? new Date(startsAt.getTime() + provider.petWalkerDetail.durationWalk * 60_000);
+    const localEnd = localStamp(endsAt);
+    const day = new Date(`${date}T00:00:00Z`);
+    const unavailable = new AppError('O prestador não atende nesse horário', 409, 'PERIOD_UNAVAILABLE');
+    if (localEnd.slice(0, 10) !== date) throw unavailable;
+
+    const [hours, block, legacyBooking, booking] = await Promise.all([
+        tx.providerWorkingHours.findFirst({ where: {
+            providerId: provider.id, dayOfWeek: day.getUTCDay(), startTime: { lte: asTime(startTime) }, endTime: { gte: asTime(localEnd.slice(11, 16)) },
+        }, select: { id: true } }),
+        tx.providerBlockedDate.findUnique({ where: { providerId_date: { providerId: provider.id, date: day } }, select: { id: true } }),
+        tx.reservation.findFirst({ where: {
+            service: { providerId: provider.id }, status: { in: OCCUPYING }, ...overlaps(startsAt, endsAt),
+        }, select: { id: true } }),
+        tx.serviceRequest.findFirst({ where: {
+            service: { providerId: provider.id }, status: { in: OCCUPYING }, startsAt: { lt: endsAt }, endsAt: { gt: startsAt },
+        }, select: { id: true } }),
+    ]);
+    if (!hours || block || legacyBooking || booking) throw unavailable;
+    return { startsAt, endsAt, day };
+}
+
+async function assertServiceRequestPetFree(tx, petId, { startsAt, endsAt, day }) {
+    const [legacyBooking, booking] = await Promise.all([
+        tx.reservation.findFirst({ where: { petId, status: { in: OCCUPYING }, OR: [
+            { service: { provider: { providerType: 'hotel' } }, startDate: { lte: day }, endDate: { gt: day } },
+            { service: { provider: { providerType: { not: 'hotel' } } }, ...overlaps(startsAt, endsAt) },
+        ] }, select: { id: true } }),
+        tx.serviceRequest.findFirst({ where: { petId, status: { in: OCCUPYING }, startsAt: { lt: endsAt }, endsAt: { gt: startsAt } }, select: { id: true } }),
+    ]);
+    if (legacyBooking || booking) throw new AppError('O pet já tem uma contratação nesse horário', 409, 'PET_ALREADY_BOOKED');
+}
+
+export async function createServiceRequest(user, tutor, data) {
+    assertCanContract(user);
+    try {
+        return await prisma.$transaction(async (tx) => {
+            // A configuração de agenda e preço usa o mesmo bloqueio do prestador.
+            await tx.$queryRaw`SELECT p.id FROM providers p JOIN services s ON s.provider_id = p.id
+                WHERE s.id = ${data.serviceId}::uuid FOR UPDATE OF p`;
+            const existing = await replay(tx, tutor.id, data);
+            if (existing) return existing;
+
+            const [service, pet] = await Promise.all([
+                tx.service.findFirst({ where: { id: data.serviceId, active: true, provider: {
+                    providerType: { in: ['pet_sitter', 'pet_walker'] }, status: 'active', validationStatus: 'approved',
+                } }, select: { price: true, provider: { select: {
+                    id: true, userId: true, providerType: true, serviceCity: true, serviceNeighborhoods: true, administersMedication: true,
+                    acceptedSpecies: true, acceptedSizes: true, acceptedBreeds: true, petWalkerDetail: { select: { durationWalk: true } },
+                } } } }),
+                tx.pet.findFirst({ where: { id: data.petId, tutorId: tutor.id, active: true }, select: { petSpecies: true, petSize: true, petBreed: true } }),
+            ]);
+            validateSelection(service, pet, data);
+            const period = await requestPeriod(tx, service.provider, data);
+            await assertServiceRequestPetFree(tx, data.petId, period);
+
+            const { serviceId, petId, idempotencyKey, serviceAddress, tutorAbsent, accessInstructions, medications } = data;
+            const request = await tx.serviceRequest.create({ data: {
+                serviceId, petId, idempotencyKey, serviceAddress, tutorAbsent, accessInstructions, medications,
+                tutorId: tutor.id, startsAt: period.startsAt, endsAt: period.endsAt, totalValue: service.price,
+            }, select: REQUEST_FIELDS });
+            await notify(tx, {
+                type: 'reservation_requested', recipients: [service.provider.userId], eventKey: `reservation_requested:${request.id}`,
+                reference: { type: 'contract', id: request.id }, data: { serviceRequestId: request.id },
+            });
+            return { request, created: true };
+        });
+    } catch (error) {
+        if (error.code === 'P2002') {
+            const existing = await replay(prisma, tutor.id, data);
+            if (existing) return existing;
+        }
+        throw error;
+    }
+}
