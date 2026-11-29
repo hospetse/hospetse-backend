@@ -1653,6 +1653,34 @@ paths:
         '404': { $ref: '#/components/responses/UserNotFound' }
         '500': { $ref: '#/components/responses/InternalError' }
 
+  /api/v1/providers/{id}:
+    get:
+      tags: [Provider]
+      operationId: getPublicCareProvider
+      summary: Consulta o detalhe público de Pet Sitter ou Pet Walker (#583)
+      description: |
+        Mostra os dados públicos de um cuidador ativo e aprovado a usuários autenticados.
+        O preço e `serviceId` vêm do serviço ativo selecionado por ordem de ID. Sem serviço ativo, ambos são `null`.
+        Os horários são consultados pela busca de prestadores. A resposta omite contato, documentos e endereço completo.
+      security:
+        - userJwt: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Dados públicos do cuidador
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PublicCareProvider' }
+        '401': { $ref: '#/components/responses/TokenInvalid' }
+        '404':
+          description: '`NOT_FOUND`: ID inválido, prestador inexistente ou inelegível. `USER_NOT_FOUND`: usuário autenticado não encontrado.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { code: NOT_FOUND, message: Prestador não encontrado }
+        '500': { $ref: '#/components/responses/InternalError' }
+
   # Cadastro do Host (#325): JWT do usuário → (JSON no PUT) → controller. O dono vem só do JWT.
   /api/v1/me/host:
     put:
@@ -2543,6 +2571,23 @@ components:
         city: { type: string, minLength: 1, maxLength: 100 }
         state: { type: string, pattern: '^[A-Za-z]{2}$', example: SP }
 
+    PublicCareProvider:
+      type: object
+      additionalProperties: false
+      required: [id, providerType, name, pictureUrl, serviceCity, serviceNeighborhoods, serviceId, price, administersMedication, durationWalk]
+      properties:
+        id: { type: string, format: uuid }
+        providerType: { type: string, enum: [pet_sitter, pet_walker] }
+        name: { type: string }
+        pictureUrl: { type: [string, 'null'], format: uri, description: URL da foto de perfil }
+        serviceCity: { type: [string, 'null'] }
+        serviceNeighborhoods:
+          type: array
+          items: { type: string }
+        serviceId: { type: [string, 'null'], format: uuid, description: Serviço ativo usado na solicitação de visita ou passeio }
+        price: { type: [number, 'null'], minimum: 0, description: Preço configurado por visita ou passeio }
+        administersMedication: { type: boolean, description: Verdadeiro quando o prestador oferece administração de medicamentos }
+        durationWalk: { type: [integer, 'null'], minimum: 1, description: Duração em minutos para Walker quando configurada }
     CareProviderDraftInput:
       type: object
       additionalProperties: false
