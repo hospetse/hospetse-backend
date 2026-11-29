@@ -50,7 +50,7 @@ function collectTimelineEvents(reservation) {
     return events;
 }
 
-// shortcut: [assunção] só 'medication' é medicação, o resto é rotina; confirmar os valores de activity_type com a #539
+// Só 'medication' é medicação; activities, feeding, behavior, walk e bath são rotina (valores da rotina diária, #539)
 const activityKind = (activityType) => (activityType === 'medication' ? 'medication' : 'routine');
 
 // Ordem cronológica crescente, com desempate por id. Os eventos vêm de fontes diferentes, então o orderBy do banco não basta

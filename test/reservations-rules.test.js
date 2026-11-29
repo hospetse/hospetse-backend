@@ -41,4 +41,5 @@ test('sameIntent: mudar só um campo vira outra intenção', () => {
     assert.strictEqual(sameIntent(saved, { ...sent, startDate: new Date('2026-11-11') }), false);
     assert.strictEqual(sameIntent(saved, { ...sent, endDate: new Date('2026-11-14') }), false);
     assert.strictEqual(sameIntent(saved, { ...sent, notes: 'Toma remédio' }), false);
+    assert.strictEqual(sameIntent(saved, { ...sent, medications: 'Apoquel 16 mg' }), false);
 });

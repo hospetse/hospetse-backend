@@ -18,6 +18,7 @@ const RESERVATION_FIELDS = {
     dailyPrice: true,
     totalValue: true,
     notes: true,
+    medications: true,
     createdDate: true,
     service: { select: { providerId: true } },
 };
@@ -25,10 +26,10 @@ const RESERVATION_FIELDS = {
 // Lista vazia = o Host não restringe (os Hosts anteriores à #479 estão com as listas vazias)
 export const accepts = (list, value) => list.length === 0 || list.some((item) => item.toLowerCase() === value?.toLowerCase());
 
-// Mesma intenção = mesmo serviço, pet, período e observações
+// Mesma intenção = mesmo serviço, pet, período, observações e medicamentos
 export const sameIntent = (saved, data) => saved.serviceId === data.serviceId && saved.petId === data.petId
     && saved.startDate.getTime() === data.startDate.getTime() && saved.endDate.getTime() === data.endDate.getTime()
-    && (saved.notes ?? null) === data.notes;
+    && (saved.notes ?? null) === data.notes && (saved.medications ?? null) === (data.medications ?? null);
 
 // Reenvio com a mesma Idempotency-Key: devolve a solicitação já criada, ou 409 se a chave veio com outra intenção.
 async function replay(tutorId, data) {
@@ -100,6 +101,7 @@ export async function createReservationService(user, tutor, data) {
                     totalValue,
                     platformFeeAmount,
                     notes: data.notes,
+                    medications: data.medications,
                     idempotencyKey: data.idempotencyKey,
                 },
                 select: RESERVATION_FIELDS,

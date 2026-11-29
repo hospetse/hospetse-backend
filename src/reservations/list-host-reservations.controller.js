@@ -43,6 +43,8 @@ function toResponse(reservation) {
         dailyPrice: reservation.dailyPrice === null ? null : Number(reservation.dailyPrice),
         totalValue: Number(reservation.totalValue),
         notes: reservation.notes,
+        // O Host precisa saber o que dar: a rotina diária exige a medicação quando há medicamentos (#539)
+        medications: reservation.medications,
         createdAt: reservation.createdDate.toISOString(),
         ...(reservation.checkedInAt ? { checkedInAt: reservation.checkedInAt.toISOString() } : {}),
         tutor: {

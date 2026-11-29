@@ -114,7 +114,7 @@ test('usuário que não é Host: 403 HOST_REQUIRED', async () => {
 test('Host com pendente: 200 com Tutor, pet, período e snapshot, sem dados pessoais do Tutor', async () => {
     const tutor = await newTutor();
     const { service, token } = await newHost();
-    const reservation = await newReservation(tutor, service, { notes: 'Toma remédio às 8h' });
+    const reservation = await newReservation(tutor, service, { notes: 'Toma remédio às 8h', medications: 'Apoquel 16 mg' });
 
     const res = await list(token);
 
@@ -129,6 +129,7 @@ test('Host com pendente: 200 com Tutor, pet, período e snapshot, sem dados pess
             dailyPrice: 100,
             totalValue: 200,
             notes: 'Toma remédio às 8h',
+            medications: 'Apoquel 16 mg',
             createdAt: reservation.createdDate.toISOString(),
             tutor: { name: 'Ana Tutora' },
             pet: { name: 'Rex', species: 'dog', size: 'medium', breed: 'Vira-lata', medicalNotes: 'Alergia a frango', behavioralNotes: null },
