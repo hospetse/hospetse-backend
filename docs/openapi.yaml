@@ -462,6 +462,90 @@ paths:
         '500': { $ref: '#/components/responses/InternalError' }
 
   # Consulta de usuários: JWT do usuário → papel Administrador → controller.
+  /api/v1/admin/occurrences:
+    get:
+      tags: [Administração]
+      operationId: listAdminOccurrences
+      summary: Fila de ocorrências para o Administrador julgar (#414)
+      description: |
+        Da mais antiga para a mais nova (`createdAt`, com desempate por `id`), para quem esperou mais ser julgado primeiro.
+        Sem `status`, mostra as abertas. Cada item traz as denúncias com o denunciante (o sigilo do RNF-PRI-05 é em relação
+        ao denunciado, não ao Administrador) e o histórico do denunciado. Penalidade revertida não conta no histórico.
+      security:
+        - userJwt: []
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [open, penalized, archived], default: open } }
+        - { name: origin, in: query, schema: { type: string, enum: [report, incident] } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
+      responses:
+        '200':
+          description: Uma página da fila
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, page, pageSize, total]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/AdminOccurrence' } }
+                  page: { type: integer }
+                  pageSize: { type: integer }
+                  total: { type: integer }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/TokenInvalid' }
+        '403': { $ref: '#/components/responses/NotAdmin' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /api/v1/admin/occurrences/{id}/decision:
+    post:
+      tags: [Administração]
+      operationId: decideAdminOccurrence
+      summary: Aplica uma penalidade ou arquiva a ocorrência (#414)
+      description: |
+        Uma decisão por ocorrência. Ocorrência, penalidade, estado da conta, auditoria e notificação `penalty_applied`
+        são gravados na mesma transação: tudo acontece ou nada.
+
+        - `warning`: a conta continua como está.
+        - `suspension`: exige `endsAt` futuro; a conta fica `suspended` na hora (um banimento continua banimento).
+        - `ban`: a conta fica `banned` na hora.
+        - `archive`: fecha sem penalidade e sem notificação; `reason` é a justificativa.
+
+        O fim automático da suspensão e a reversão ficam na #415. O bloqueio do login fica na #582.
+      security:
+        - userJwt: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OccurrenceDecisionRequest' }
+            example: { decision: suspension, reason: Pediu pagamento fora da plataforma, endsAt: '2026-12-15T12:00:00.000Z' }
+      responses:
+        '200':
+          description: Decisão registrada
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OccurrenceDecision' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/TokenInvalid' }
+        '403': { $ref: '#/components/responses/NotAdmin' }
+        '404':
+          description: Ocorrência inexistente ou id fora do formato
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { code: NOT_FOUND, message: Ocorrência não encontrada }
+        '409':
+          description: |
+            - `OCCURRENCE_ALREADY_DECIDED`: a ocorrência já foi decidida (inclusive por outra decisão ao mesmo tempo).
+            - `SELF_DECISION`: a ocorrência é contra a conta do próprio Administrador.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { code: OCCURRENCE_ALREADY_DECIDED, message: A ocorrência já foi decidida }
+        '500': { $ref: '#/components/responses/InternalError' }
+
   /api/v1/admin/users:
     get:
       tags: [Administração]
@@ -2496,6 +2580,91 @@ components:
         status: { type: string, enum: [open], description: A ocorrência nasce aberta para o Administrador analisar }
         analysisDueAt: { type: string, format: date-time, description: Prazo de análise, 5 dias úteis (RN-16) }
         createdAt: { type: string, format: date-time }
+    AdminOccurrence:
+      type: object
+      required: [id, origin, status, createdAt, dueAt, overdue, target, reports, history, decision]
+      properties:
+        id: { type: string, format: uuid }
+        origin: { type: string, enum: [report, incident] }
+        status: { type: string, enum: [open, penalized, archived] }
+        createdAt: { type: string, format: date-time }
+        dueAt: { type: [string, 'null'], format: date-time, description: Prazo de análise (RN-16) }
+        overdue: { type: boolean, description: Aberta e com o prazo vencido }
+        reservationId: { type: [string, 'null'], format: uuid }
+        description: { type: [string, 'null'], description: Relato da ocorrência de origem incidente }
+        target:
+          type: object
+          required: [id, name, status]
+          properties:
+            id: { type: string, format: uuid }
+            name: { type: string }
+            status: { type: string, enum: [pending, active, suspended, banned, inactive] }
+        reports:
+          type: array
+          items:
+            type: object
+            required: [id, targetType, targetId, reason, createdAt, reporter]
+            properties:
+              id: { type: string, format: uuid }
+              targetType: { type: string, enum: [user, message, review] }
+              targetId: { type: string, format: uuid }
+              reason: { type: string, enum: [inappropriate_behavior, animal_abuse, fraud, inappropriate_content] }
+              details: { type: [string, 'null'] }
+              createdAt: { type: string, format: date-time }
+              reporter:
+                type: object
+                required: [id, name]
+                properties:
+                  id: { type: string, format: uuid }
+                  name: { type: string }
+        history:
+          type: object
+          description: Histórico do denunciado em toda a plataforma
+          required: [reports, distinctReporters, occurrences, penalties]
+          properties:
+            reports: { type: integer, description: Denúncias recebidas }
+            distinctReporters: { type: integer, description: Pessoas diferentes que o denunciaram }
+            occurrences: { type: integer }
+            penalties: { type: integer, description: Penalidades, sem contar as revertidas }
+        decision:
+          type: [object, 'null']
+          description: null enquanto aberta
+          properties:
+            decidedAt: { type: string, format: date-time }
+            archiveReason: { type: [string, 'null'] }
+            penalties:
+              type: array
+              items:
+                type: object
+                properties:
+                  id: { type: string, format: uuid }
+                  type: { type: string, enum: [warning, suspension, ban] }
+                  status: { type: string, enum: [active, ended, reverted] }
+                  endsAt: { type: [string, 'null'], format: date-time }
+    OccurrenceDecisionRequest:
+      type: object
+      additionalProperties: false
+      required: [decision, reason]
+      properties:
+        decision: { type: string, enum: [warning, suspension, ban, archive] }
+        reason: { type: string, minLength: 1, maxLength: 500, description: Motivo da penalidade ou justificativa do arquivamento }
+        endsAt: { type: string, format: date-time, description: Obrigatório e futuro na suspensão; recusado nas outras decisões }
+    OccurrenceDecision:
+      type: object
+      required: [occurrenceId, status, decidedAt, penalty, accountStatus]
+      properties:
+        occurrenceId: { type: string, format: uuid }
+        status: { type: string, enum: [penalized, archived] }
+        decidedAt: { type: string, format: date-time }
+        penalty:
+          type: [object, 'null']
+          properties:
+            id: { type: string, format: uuid }
+            type: { type: string, enum: [warning, suspension, ban] }
+            status: { type: string, enum: [active] }
+            startsAt: { type: string, format: date-time }
+            endsAt: { type: [string, 'null'], format: date-time }
+        accountStatus: { type: string, enum: [pending, active, suspended, banned, inactive], description: Estado da conta depois da decisão }
     Notification:
       type: object
       description: Uma notificação na lista do usuário (#555)
@@ -2506,14 +2675,14 @@ components:
           type: string
           enum: [reservation_requested, reservation_accepted, reservation_rejected, payment_approved, reservation_checked_in,
                  reservation_checked_out, service_started, service_finished, provider_validation_approved,
-                 provider_validation_rejected, new_message]
+                 provider_validation_rejected, new_message, penalty_applied]
           description: Os tipos sem produtor ainda (reservation_checked_out, service_started e service_finished) entram com a #545 e a #570
         reference:
           type: [object, 'null']
           description: A tela que a notificação abre. null só em notificação antiga de tipo que a #554 não conhecia
           required: [type, id]
           properties:
-            type: { type: string, enum: [contract, conversation, provider_validation] }
+            type: { type: string, enum: [contract, conversation, provider_validation, penalty] }
             id: { type: string, format: uuid }
         read: { type: boolean }
         createdAt: { type: string, format: date-time }
