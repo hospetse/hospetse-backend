@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { AppError } from '../lib/app-error.js';
 import { prisma } from '../lib/prisma.js';
+import { notify } from '../notifications/notification.service.js';
 import { OCCUPYING, overlaps } from '../reservations/availability.js';
 import { accepts } from '../reservations/create-reservation.service.js';
 import { assertCanContract } from '../users/profile-policy.js';
@@ -119,9 +120,10 @@ export async function createServiceRequest(user, tutor, data) {
                 serviceId, petId, idempotencyKey, serviceAddress, tutorAbsent, accessInstructions, medications,
                 tutorId: tutor.id, startsAt: period.startsAt, endsAt: period.endsAt, totalValue: service.price,
             }, select: REQUEST_FIELDS });
-            await tx.notification.create({ data: {
-                userId: service.provider.userId, type: 'service_request_created', content: JSON.stringify({ serviceRequestId: request.id }),
-            } });
+            await notify(tx, {
+                type: 'reservation_requested', recipients: [service.provider.userId], eventKey: `reservation_requested:${request.id}`,
+                reference: { type: 'contract', id: request.id }, data: { serviceRequestId: request.id },
+            });
             return { request, created: true };
         });
     } catch (error) {

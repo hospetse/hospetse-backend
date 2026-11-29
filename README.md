@@ -583,7 +583,7 @@ Guarda de contratação por completude do perfil (Task #263, HSP-PBI-001-TSK-05)
 
 Envie `Idempotency-Key` e informe `serviceId`, `petId`, `date` (`YYYY-MM-DD`), `startTime` (`HH:mm`) e `address` estruturado, como no perfil do Tutor. O servidor usa `America/Sao_Paulo`. Para Pet Sitter, informe `endTime` no mesmo dia `[assunção, #564]`. Para Pet Walker, o servidor calcula o fim com a duração cadastrada. O valor da visita ou do passeio vem do serviço e fica registrado na solicitação.
 
-O serviço confere o pet ativo do Tutor, a compatibilidade, a aprovação do prestador, a área pelo endereço e a disponibilidade. Solicitações pendentes aparecem em **Minhas contratações** e entram na agenda quando passam para um estado que ocupa o período. A criação e a notificação `service_request_created` são gravadas na mesma transação.
+O serviço confere o pet ativo do Tutor, a compatibilidade, a aprovação do prestador, a área pelo endereço e a disponibilidade. Solicitações pendentes aparecem em **Minhas contratações** e entram na agenda quando passam para um estado que ocupa o período. A criação e a notificação `reservation_requested` são gravadas na mesma transação. O feed do prestador recebe a referência da solicitação.
 
 `tutorAbsent: true` exige `accessInstructions`. Em `medications`, cada item tem `type`, `times`, `duration` e `method`. O prestador precisa oferecer administração para aceitar esse campo com itens. Endereço, instruções e medicamentos ficam fora da resposta, da listagem e da notificação. A liberação ao prestador após o pagamento e no dia do serviço, com ocultação ao final, segue no fluxo da #570.
 
@@ -597,7 +597,7 @@ O serviço confere o pet ativo do Tutor, a compatibilidade, a aprovação do pre
 | `409` | `PERIOD_UNAVAILABLE` / `PET_ALREADY_BOOKED` / `IDEMPOTENCY_KEY_REUSED` | Horário indisponível, pet ocupado ou chave de outra intenção |
 | `500` | `INTERNAL_ERROR` | Falha inesperada |
 
-O aceite e a recusa seguem na #567. O pagamento da solicitação com ID próprio e o vínculo no feed de notificações dependem da integração com os fluxos de pagamento e notificações.
+O aceite, a recusa e a consulta do detalhe pelo prestador seguem na #567. O pagamento da solicitação com ID próprio depende da integração com o fluxo de pagamento.
 
 ## Solicitação de hospedagem: `POST /api/v1/reservations`
 
