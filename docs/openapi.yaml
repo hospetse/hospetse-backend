@@ -47,6 +47,8 @@ tags:
     description: Conversa entre Tutor e prestador, uma por contratação (#548). O envio e a entrega das mensagens em tempo real são pelo WebSocket em /ws (#551), descrito em docs/websocket.md
   - name: Notificação
     description: Notificações dos eventos da jornada, gravadas pelos produtores (#554) e listadas para o usuário (#555). Push no celular fica fora da Sprint 8
+  - name: Denúncia
+    description: Denúncia de usuário ou conteúdo, que abre uma ocorrência para o Administrador (#581). O denunciante nunca é exposto ao denunciado
 
 paths:
   /health:
@@ -1762,6 +1764,53 @@ paths:
         '401': { $ref: '#/components/responses/TokenInvalid' }
         '500': { $ref: '#/components/responses/InternalError' }
 
+  /api/v1/reports:
+    post:
+      tags: [Denúncia]
+      operationId: createReport
+      summary: Denuncia um usuário, uma mensagem ou uma avaliação (#581)
+      description: |
+        Qualquer usuário autenticado denuncia. O denunciante vem só do JWT. Cada denúncia abre a própria ocorrência,
+        aberta e de origem denúncia, com prazo de análise de 5 dias úteis (RN-16).
+
+        - `user`: qualquer usuário.
+        - `message`: só quem participa da contratação da conversa (quem não participa recebe 404, sem saber se ela existe).
+        - `review`: qualquer usuário (a avaliação é pública no detalhe do prestador).
+
+        A resposta vai só para o denunciante e não traz dados do denunciado. O denunciado não recebe nada desta rota (RNF-PRI-05).
+      security:
+        - userJwt: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReportRequest' }
+            example: { targetType: user, targetId: 2b0c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e, reason: fraud, details: 'Pediu pagamento fora da plataforma.' }
+      responses:
+        '201':
+          description: Denúncia registrada e ocorrência aberta
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Report' }
+              example: { id: 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d, targetType: user, targetId: 2b0c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e, reason: fraud, status: open, analysisDueAt: '2026-12-07T23:00:00.000Z', createdAt: '2026-11-30T23:00:00.000Z' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/TokenInvalid' }
+        '404':
+          description: Alvo inexistente, mensagem de conversa da qual o usuário não participa ou conteúdo sem autor
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { code: NOT_FOUND, message: Alvo da denúncia não encontrado }
+        '409':
+          description: |
+            - `SELF_REPORT`: a própria conta ou o próprio conteúdo.
+            - `DUPLICATE_REPORT`: o usuário já denunciou este item.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { code: DUPLICATE_REPORT, message: Você já denunciou este item }
+        '500': { $ref: '#/components/responses/InternalError' }
+
   /api/v1/service-requests:
     post:
       tags: [Contratação]
@@ -2423,6 +2472,29 @@ components:
             tutor: { type: object, properties: { name: { type: string } } }
             host: { type: object, properties: { name: { type: string } } }
         open: { type: boolean, description: '`false` em contratação concluída, recusada ou cancelada: só leitura' }
+        createdAt: { type: string, format: date-time }
+    ReportRequest:
+      type: object
+      additionalProperties: false
+      required: [targetType, targetId, reason]
+      properties:
+        targetType: { type: string, enum: [user, message, review] }
+        targetId: { type: string, format: uuid, description: 'Id do usuário, da mensagem ou da avaliação' }
+        reason:
+          type: string
+          enum: [inappropriate_behavior, animal_abuse, fraud, inappropriate_content]
+          description: '[assunção] Lista proposta no #581 até a PO fechar: comportamento inadequado, maus-tratos ao pet, fraude e conteúdo impróprio.'
+        details: { type: string, maxLength: 1000, nullable: true, description: Relato opcional do denunciante }
+    Report:
+      type: object
+      required: [id, targetType, targetId, reason, status, analysisDueAt, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        targetType: { type: string, enum: [user, message, review] }
+        targetId: { type: string, format: uuid }
+        reason: { type: string, enum: [inappropriate_behavior, animal_abuse, fraud, inappropriate_content] }
+        status: { type: string, enum: [open], description: A ocorrência nasce aberta para o Administrador analisar }
+        analysisDueAt: { type: string, format: date-time, description: Prazo de análise, 5 dias úteis (RN-16) }
         createdAt: { type: string, format: date-time }
     Notification:
       type: object
