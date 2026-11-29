@@ -45,6 +45,10 @@ tags:
     description: Integração com o Stripe em modo de teste (ADR-016)
   - name: Conversa
     description: Conversa entre Tutor e prestador, uma por contratação (#548). O envio e a entrega das mensagens em tempo real são pelo WebSocket em /ws (#551), descrito em docs/websocket.md
+  - name: Notificação
+    description: Notificações dos eventos da jornada, gravadas pelos produtores (#554) e listadas para o usuário (#555). Push no celular fica fora da Sprint 8
+  - name: Denúncia
+    description: Denúncia de usuário ou conteúdo, que abre uma ocorrência para o Administrador (#581). O denunciante nunca é exposto ao denunciado
 
 paths:
   /health:
@@ -458,6 +462,194 @@ paths:
         '500': { $ref: '#/components/responses/InternalError' }
 
   # Consulta de usuários: JWT do usuário → papel Administrador → controller.
+  /api/v1/admin/occurrences:
+    get:
+      tags: [Administração]
+      operationId: listAdminOccurrences
+      summary: Fila de ocorrências para o Administrador julgar (#414)
+      description: |
+        Da mais antiga para a mais nova (`createdAt`, com desempate por `id`), para quem esperou mais ser julgado primeiro.
+        Sem `status`, mostra as abertas. Cada item traz as denúncias com o denunciante (o sigilo do RNF-PRI-05 é em relação
+        ao denunciado, não ao Administrador) e o histórico do denunciado. Penalidade revertida não conta no histórico.
+      security:
+        - userJwt: []
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [open, penalized, archived], default: open } }
+        - { name: origin, in: query, schema: { type: string, enum: [report, incident] } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
+      responses:
+        '200':
+          description: Uma página da fila
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, page, pageSize, total]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/AdminOccurrence' } }
+                  page: { type: integer }
+                  pageSize: { type: integer }
+                  total: { type: integer }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/TokenInvalid' }
+        '403': { $ref: '#/components/responses/NotAdmin' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /api/v1/admin/occurrences/{id}/decision:
+    post:
+      tags: [Administração]
+      operationId: decideAdminOccurrence
+      summary: Aplica uma penalidade ou arquiva a ocorrência (#414)
+      description: |
+        Uma decisão por ocorrência. Ocorrência, penalidade, estado da conta, auditoria e notificação `penalty_applied`
+        são gravados na mesma transação: tudo acontece ou nada.
+
+        - `warning`: a conta continua como está.
+        - `suspension`: exige `endsAt` futuro; a conta fica `suspended` na hora (um banimento continua banimento).
+        - `ban`: a conta fica `banned` na hora.
+        - `archive`: fecha sem penalidade e sem notificação; `reason` é a justificativa.
+
+        O fim automático da suspensão e a reversão estão na #415. O bloqueio do login fica na #582.
+      security:
+        - userJwt: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OccurrenceDecisionRequest' }
+            example: { decision: suspension, reason: Pediu pagamento fora da plataforma, endsAt: '2026-12-15T12:00:00.000Z' }
+      responses:
+        '200':
+          description: Decisão registrada
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OccurrenceDecision' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/TokenInvalid' }
+        '403': { $ref: '#/components/responses/NotAdmin' }
+        '404':
+          description: Ocorrência inexistente ou id fora do formato
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { code: NOT_FOUND, message: Ocorrência não encontrada }
+        '409':
+          description: |
+            - `OCCURRENCE_ALREADY_DECIDED`: a ocorrência já foi decidida (inclusive por outra decisão ao mesmo tempo).
+            - `SELF_DECISION`: a ocorrência é contra a conta do próprio Administrador.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { code: OCCURRENCE_ALREADY_DECIDED, message: A ocorrência já foi decidida }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /api/v1/admin/penalties/{id}/revert:
+    post:
+      tags: [Administração]
+      operationId: revertAdminPenalty
+      summary: Reverte uma penalidade aplicada por engano (#415)
+      description: |
+        A penalidade fica `reverted`, com quem reverteu, quando e o motivo; o registro original não é apagado (DA-10).
+        Vale para penalidade ativa ou já encerrada. A conta volta na hora para o estado que as outras penalidades
+        ainda pedem (banida, suspensa ou ativa). Nova auditoria `penalty.reverted` e notificação `penalty_reverted`,
+        na mesma transação.
+
+        O fim de uma suspensão vencida não passa por aqui: uma rotina interna encerra a cada 5 min, com auditoria
+        `penalty.ended` de autor nulo (sistema) e notificação `penalty_ended`.
+      security:
+        - userJwt: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReasonRequest' }
+            example: { reason: Denúncia comprovadamente falsa }
+      responses:
+        '200':
+          description: Penalidade revertida
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [penaltyId, status, revertedAt, accountStatus]
+                properties:
+                  penaltyId: { type: string, format: uuid }
+                  status: { type: string, enum: [reverted] }
+                  revertedAt: { type: string, format: date-time }
+                  accountStatus: { type: string, enum: [pending, active, suspended, banned, inactive] }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/TokenInvalid' }
+        '403': { $ref: '#/components/responses/NotAdmin' }
+        '404':
+          description: Não encontrado ou id fora do formato
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { code: NOT_FOUND, message: Penalidade não encontrada }
+        '409':
+          description: |
+            - `PENALTY_ALREADY_REVERTED`: a penalidade já foi revertida.
+            - `SELF_DECISION`: a penalidade é da conta do próprio Administrador.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { code: PENALTY_ALREADY_REVERTED, message: A penalidade já foi revertida }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /api/v1/admin/users/{id}/reactivate:
+    post:
+      tags: [Administração]
+      operationId: reactivateAdminUser
+      summary: Reativa uma conta inativa (#415)
+      description: |
+        Só conta `inactive` volta para `active` (RF-ADM-05). Conta suspensa ou banida é recusada: punição só sai pela
+        reversão da penalidade (RN-09). Auditoria `user.reactivated` e notificação `account_reactivated`, na mesma transação.
+      security:
+        - userJwt: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReasonRequest' }
+            example: { reason: Usuário pediu para voltar }
+      responses:
+        '200':
+          description: Conta reativada
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [userId, status, reactivatedAt]
+                properties:
+                  userId: { type: string, format: uuid }
+                  status: { type: string, enum: [active] }
+                  reactivatedAt: { type: string, format: date-time }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/TokenInvalid' }
+        '403': { $ref: '#/components/responses/NotAdmin' }
+        '404':
+          description: Não encontrado ou id fora do formato
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { code: NOT_FOUND, message: Usuário não encontrado }
+        '409':
+          description: |
+            - `USE_PENALTY_REVERSAL`: conta suspensa ou banida; use a reversão da penalidade.
+            - `ACCOUNT_NOT_INACTIVE`: a conta não está inativa.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { code: USE_PENALTY_REVERSAL, message: 'Conta suspensa ou banida: use a reversão da penalidade' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
   /api/v1/admin/users:
     get:
       tags: [Administração]
@@ -888,6 +1080,112 @@ paths:
           description: Reserva inexistente ou de outro Host.
         '409':
           description: Reserva não confirmada ou já registrada (RESERVATION_NOT_CONFIRMED), ou data de início ainda não atingida (CHECK_IN_TOO_EARLY).
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /api/v1/reservations/{id}/check-out:
+    patch:
+      tags: [Host]
+      operationId: checkOutHostReservation
+      summary: Conclui a hospedagem em andamento (#545)
+      description: O Host responsável encerra a hospedagem. Não recebe body nem parâmetros de consulta. Requer pagamento aprovado e o valor da taxa registrado na solicitação.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Hospedagem concluída, valor líquido registrado e notificação gravada.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, status, checkedOutAt]
+                properties:
+                  id: { type: string, format: uuid }
+                  status: { type: string, const: completed }
+                  checkedOutAt: { type: string, format: date-time }
+        '400':
+          description: Parâmetros fora do contrato.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ValidationError' }
+        '401': { $ref: '#/components/responses/TokenInvalid' }
+        '403': { $ref: '#/components/responses/NotHost' }
+        '404':
+          description: Reserva inexistente ou de outro Host.
+        '409':
+          description: Reserva fora de andamento (RESERVATION_NOT_IN_PROGRESS), sem taxa histórica (PLATFORM_FEE_UNAVAILABLE) ou sem pagamento aprovado (APPROVED_PAYMENT_REQUIRED).
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /api/v1/reservations/{id}/activities:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Host]
+      operationId: createReservationActivities
+      summary: Registra a rotina diária da hospedagem (#539)
+      description: |
+        Só o Host responsável, com a hospedagem em andamento (`checked_in`, entre o check-in e o check-out).
+        Cada campo vira um item com o mesmo `registeredAt`; o autor vem do `sub` do JWT.
+        Passeio e banho são opcionais. A medicação é obrigatória quando a solicitação informou `medications`.
+        Os erros de formato e os que dependem da reserva saem juntos em `details`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ActivityInput' }
+      responses:
+        '201':
+          description: Registro gravado.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reservationId, registeredAt, items]
+                properties:
+                  reservationId: { type: string, format: uuid }
+                  registeredAt: { type: string, format: date-time }
+                  items: { type: array, items: { $ref: '#/components/schemas/Activity' } }
+        '400':
+          description: Campos obrigatórios, condicionais ou fora do contrato, todos de uma vez.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ValidationError' }
+        '401': { $ref: '#/components/responses/TokenInvalid' }
+        '403': { $ref: '#/components/responses/NotHost' }
+        '404':
+          description: Reserva inexistente ou de outro Host.
+        '409':
+          description: Hospedagem fora do período entre check-in e check-out (RESERVATION_NOT_IN_PROGRESS).
+        '500': { $ref: '#/components/responses/InternalError' }
+    get:
+      tags: [Host, Contratação]
+      operationId: listReservationActivities
+      summary: Consulta a rotina diária da hospedagem (#539)
+      description: Host ou Tutor da reserva, só leitura. Ordem cronológica; os itens do mesmo registro saem na ordem dos campos. Não recebe parâmetros de consulta.
+      responses:
+        '200':
+          description: Registros da hospedagem.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reservationId, items]
+                properties:
+                  reservationId: { type: string, format: uuid }
+                  items: { type: array, items: { $ref: '#/components/schemas/Activity' } }
+        '400':
+          description: Parâmetro de consulta fora do contrato.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ValidationError' }
+        '401': { $ref: '#/components/responses/TokenInvalid' }
+        '404':
+          description: Reserva inexistente, ou o usuário não é o Host nem o Tutor dela.
         '500': { $ref: '#/components/responses/InternalError' }
 
   /api/v1/me/host/reservations/{id}/accept:
@@ -1430,6 +1728,7 @@ paths:
       summary: Solicita hospedagem de um pet num serviço de um Host (#494)
       description: |
         Cria a solicitação no estado `requested` (pendente, HSP-DEC-004), com o snapshot da diária e do total (diária × noites).
+        O servidor também guarda o valor da taxa da plataforma para calcular o líquido no check-out. O total cobrado do Tutor continua sendo `totalValue`.
         O Tutor vem só do `sub` do JWT. O pet precisa ser ativo, do próprio Tutor e aceito pelo Host (espécie, porte e raça;
         lista vazia no Host = aceita tudo). O serviço precisa estar ativo e ser de um Host elegível (o mesmo filtro do `GET /hosts/{id}`).
         Reenviar com a mesma `Idempotency-Key` devolve a mesma solicitação (`200`), sem criar outra.
@@ -1581,6 +1880,36 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
         '500': { $ref: '#/components/responses/InternalError' }
 
+  # Acompanhamento da contratação (#542): JWT do usuário → controller (só o Tutor da contratação).
+  /api/v1/contracts/{id}/timeline:
+    get:
+      tags: [Contratação]
+      operationId: getContractTimeline
+      summary: Linha do tempo do acompanhamento da contratação (#542)
+      description: |
+        O que aconteceu com o pet durante a contratação, em ordem cronológica crescente. Consultar não exige perfil apto, só ser o Tutor dela.
+        Hoje entram o check-in (#536) e os registros da hospedagem (`pet_activity_logs`). `check_out`, `start` e `end` entram com a #545 e a #570, sem mudar o contrato.
+        [assunção] `activity_type` igual a `medication` vira `medication`; o resto vira `routine`. Confirmar com a #539.
+      security:
+        - userJwt: []
+      parameters:
+        - { name: id, in: path, required: true, description: Id da contratação (reservation), schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Linha do tempo (lista vazia quando não há registros)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ContractTimeline' }
+        '401': { $ref: '#/components/responses/TokenInvalid' }
+        '403': { $ref: '#/components/responses/NotTutor' }
+        '404':
+          description: '`NOT_FOUND`: contratação inexistente, de outro Tutor ou id inválido (mesma resposta, sem nenhum dado)'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { code: NOT_FOUND, message: Contratação não encontrada }
+        '500': { $ref: '#/components/responses/InternalError' }
+
   # Conversa da contratação (#548): JWT do usuário → controller. Abrir conversa não é contratar (fora da guarda de contratação).
   /api/v1/contracts/{id}/conversation:
     post:
@@ -1689,6 +2018,91 @@ paths:
         '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/TokenInvalid' }
         '403': { $ref: '#/components/responses/NotTutor' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  # Notificações do usuário (#555): JWT do usuário → controller (só as do próprio usuário).
+  /api/v1/me/notifications:
+    get:
+      tags: [Notificação]
+      operationId: listMyNotifications
+      summary: Lista as notificações do usuário (#555)
+      description: |
+        Só as do usuário autenticado (qualquer papel), da mais recente para a mais antiga (`createdAt`, com desempate por `id`).
+        O usuário vem só do JWT. Cada item traz o tipo e a referência para o App abrir a tela relacionada; o resto do conteúdo
+        fica nessa tela. Marcar como lida e push no celular ficam fora da Sprint 8.
+      security:
+        - userJwt: []
+      parameters:
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
+      responses:
+        '200':
+          description: Uma página das notificações
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, page, pageSize, total]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Notification' } }
+                  page: { type: integer }
+                  pageSize: { type: integer }
+                  total: { type: integer }
+              example:
+                items:
+                  - { id: 6f1c2a0e-3b4d-4c5e-8f9a-0b1c2d3e4f5a, type: reservation_accepted, reference: { type: contract, id: 0d9e8f7a-6b5c-4d3e-2f1a-0b9c8d7e6f5a }, read: false, createdAt: '2026-11-27T14:30:00.000Z' }
+                page: 1
+                pageSize: 20
+                total: 1
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/TokenInvalid' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /api/v1/reports:
+    post:
+      tags: [Denúncia]
+      operationId: createReport
+      summary: Denuncia um usuário, uma mensagem ou uma avaliação (#581)
+      description: |
+        Qualquer usuário autenticado denuncia. O denunciante vem só do JWT. Cada denúncia abre a própria ocorrência,
+        aberta e de origem denúncia, com prazo de análise de 5 dias úteis (RN-16).
+
+        - `user`: qualquer usuário.
+        - `message`: só quem participa da contratação da conversa (quem não participa recebe 404, sem saber se ela existe).
+        - `review`: qualquer usuário (a avaliação é pública no detalhe do prestador).
+
+        A resposta vai só para o denunciante e não traz dados do denunciado. O denunciado não recebe nada desta rota (RNF-PRI-05).
+      security:
+        - userJwt: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReportRequest' }
+            example: { targetType: user, targetId: 2b0c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e, reason: fraud, details: 'Pediu pagamento fora da plataforma.' }
+      responses:
+        '201':
+          description: Denúncia registrada e ocorrência aberta
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Report' }
+              example: { id: 7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d, targetType: user, targetId: 2b0c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e, reason: fraud, status: open, analysisDueAt: '2026-12-07T23:00:00.000Z', createdAt: '2026-11-30T23:00:00.000Z' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/TokenInvalid' }
+        '404':
+          description: Alvo inexistente, mensagem de conversa da qual o usuário não participa ou conteúdo sem autor
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { code: NOT_FOUND, message: Alvo da denúncia não encontrado }
+        '409':
+          description: |
+            - `SELF_REPORT`: a própria conta ou o próprio conteúdo.
+            - `DUPLICATE_REPORT`: o usuário já denunciou este item.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { code: DUPLICATE_REPORT, message: Você já denunciou este item }
         '500': { $ref: '#/components/responses/InternalError' }
 
   /api/v1/service-requests:
@@ -2155,7 +2569,7 @@ components:
           type: array
           description: Vazia quando o usuário ainda não tem perfil nem papel
           items: { type: string, enum: [tutor, provider, admin] }
-        status: { type: string, enum: [active, blocked, suspended, pending], description: '[assunção] valores de hoje; a #413 revê os estados da conta.' }
+        status: { type: string, enum: [pending, active, suspended, banned, inactive], description: 'Estado da conta (DA-01, #413): pending (recém-criada), active, suspended (com prazo), banned ou inactive.' }
         createdAt: { type: string, format: date-time }
 
     AdminUserDetail:
@@ -2166,7 +2580,7 @@ components:
         name: { type: string }
         emailMasked: { type: string, example: l***@outlook.com.br }
         accountType: { type: string, enum: [user, admin] }
-        status: { type: string, enum: [active, blocked, suspended, pending], description: '[assunção] valores de hoje; a #413 revê os estados da conta.' }
+        status: { type: string, enum: [pending, active, suspended, banned, inactive], description: 'Estado da conta (DA-01, #413): pending (recém-criada), active, suspended (com prazo), banned ou inactive.' }
         profileStatus: { type: string, enum: [incomplete, complete] }
         roles: { type: array, items: { type: string, enum: [tutor, provider, admin] } }
         createdAt: { type: string, format: date-time }
@@ -2270,12 +2684,17 @@ components:
         startDate: { type: string, format: date, description: Dia da entrada; hoje ou depois (dia em UTC) }
         endDate: { type: string, format: date, description: Dia da saída; depois de startDate. Noites = endDate - startDate }
         notes: { type: [string, 'null'], maxLength: 1000, description: Observações do Tutor para o Host }
+        medications:
+          type: [string, 'null']
+          maxLength: 1000
+          description: Medicamentos que o pet toma na hospedagem (#539). Preenchido, o Host precisa registrar a medicação na rotina diária
       example:
         serviceId: 7a0b5c3d-1e2f-4a6b-8c9d-0e1f2a3b4c5d
         petId: 2c1d0e9f-8a7b-4c6d-9e5f-1a2b3c4d5e6f
         startDate: '2026-11-10'
         endDate: '2026-11-13'
         notes: Toma remédio às 8h
+        medications: Apoquel 16 mg às 8h
 
     ServiceRequestInput:
       type: object
@@ -2345,7 +2764,42 @@ components:
         dailyPrice: { type: number, description: Diária no momento da solicitação (snapshot) }
         totalValue: { type: number, description: dailyPrice × noites (snapshot) }
         notes: { type: [string, 'null'] }
+        medications: { type: [string, 'null'] }
         createdAt: { type: string, format: date-time }
+
+    ActivityInput:
+      type: object
+      additionalProperties: false
+      required: [activities, feeding, behavior]
+      properties:
+        activities: { type: string, maxLength: 1000, description: Descrição das atividades do dia }
+        feeding: { type: string, maxLength: 1000 }
+        behavior: { type: string, maxLength: 1000 }
+        walk: { type: string, maxLength: 1000, description: Opcional }
+        bath: { type: string, maxLength: 1000, description: Opcional }
+        medication:
+          type: object
+          additionalProperties: false
+          required: [description, administeredAt]
+          description: Obrigatória quando a solicitação informou medicamentos
+          properties:
+            description: { type: string, maxLength: 1000 }
+            administeredAt: { type: string, format: date-time, description: Com fuso; entre o check-in e agora }
+      example:
+        activities: Brincou no pátio 40 min
+        feeding: Comeu 200 g de ração
+        behavior: Calmo
+        medication: { description: 'Apoquel, 1 comprimido', administeredAt: '2026-11-29T19:00:00-03:00' }
+
+    Activity:
+      type: object
+      required: [id, type, description, administeredAt, registeredAt]
+      properties:
+        id: { type: string, format: uuid }
+        type: { type: string, enum: [activities, feeding, behavior, walk, bath, medication] }
+        description: { type: [string, 'null'] }
+        administeredAt: { type: [string, 'null'], format: date-time, description: Só na medicação }
+        registeredAt: { type: string, format: date-time }
 
     HostReservation:
       type: object
@@ -2358,6 +2812,7 @@ components:
         dailyPrice: { type: [number, 'null'], description: Diária no momento da solicitação (snapshot) }
         totalValue: { type: number, description: Valor total no momento da solicitação (snapshot) }
         notes: { type: [string, 'null'] }
+        medications: { type: [string, 'null'], description: Medicamentos informados pelo Tutor (#539) }
         createdAt: { type: string, format: date-time }
         checkedInAt: { type: string, format: date-time, description: Presente após um check-in registrado }
         tutor:
@@ -2441,6 +2896,142 @@ components:
             host: { type: object, properties: { name: { type: string } } }
         open: { type: boolean, description: '`false` em contratação concluída, recusada ou cancelada: só leitura' }
         createdAt: { type: string, format: date-time }
+    ReportRequest:
+      type: object
+      additionalProperties: false
+      required: [targetType, targetId, reason]
+      properties:
+        targetType: { type: string, enum: [user, message, review] }
+        targetId: { type: string, format: uuid, description: 'Id do usuário, da mensagem ou da avaliação' }
+        reason:
+          type: string
+          enum: [inappropriate_behavior, animal_abuse, fraud, inappropriate_content]
+          description: '[assunção] Lista proposta no #581 até a PO fechar: comportamento inadequado, maus-tratos ao pet, fraude e conteúdo impróprio.'
+        details: { type: string, maxLength: 1000, nullable: true, description: Relato opcional do denunciante }
+    Report:
+      type: object
+      required: [id, targetType, targetId, reason, status, analysisDueAt, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        targetType: { type: string, enum: [user, message, review] }
+        targetId: { type: string, format: uuid }
+        reason: { type: string, enum: [inappropriate_behavior, animal_abuse, fraud, inappropriate_content] }
+        status: { type: string, enum: [open], description: A ocorrência nasce aberta para o Administrador analisar }
+        analysisDueAt: { type: string, format: date-time, description: Prazo de análise, 5 dias úteis (RN-16) }
+        createdAt: { type: string, format: date-time }
+    AdminOccurrence:
+      type: object
+      required: [id, origin, status, createdAt, dueAt, overdue, target, reports, history, decision]
+      properties:
+        id: { type: string, format: uuid }
+        origin: { type: string, enum: [report, incident] }
+        status: { type: string, enum: [open, penalized, archived] }
+        createdAt: { type: string, format: date-time }
+        dueAt: { type: [string, 'null'], format: date-time, description: Prazo de análise (RN-16) }
+        overdue: { type: boolean, description: Aberta e com o prazo vencido }
+        reservationId: { type: [string, 'null'], format: uuid }
+        description: { type: [string, 'null'], description: Relato da ocorrência de origem incidente }
+        target:
+          type: object
+          required: [id, name, status]
+          properties:
+            id: { type: string, format: uuid }
+            name: { type: string }
+            status: { type: string, enum: [pending, active, suspended, banned, inactive] }
+        reports:
+          type: array
+          items:
+            type: object
+            required: [id, targetType, targetId, reason, createdAt, reporter]
+            properties:
+              id: { type: string, format: uuid }
+              targetType: { type: string, enum: [user, message, review] }
+              targetId: { type: string, format: uuid }
+              reason: { type: string, enum: [inappropriate_behavior, animal_abuse, fraud, inappropriate_content] }
+              details: { type: [string, 'null'] }
+              createdAt: { type: string, format: date-time }
+              reporter:
+                type: object
+                required: [id, name]
+                properties:
+                  id: { type: string, format: uuid }
+                  name: { type: string }
+        history:
+          type: object
+          description: Histórico do denunciado em toda a plataforma
+          required: [reports, distinctReporters, occurrences, penalties]
+          properties:
+            reports: { type: integer, description: Denúncias recebidas }
+            distinctReporters: { type: integer, description: Pessoas diferentes que o denunciaram }
+            occurrences: { type: integer }
+            penalties: { type: integer, description: Penalidades, sem contar as revertidas }
+        decision:
+          type: [object, 'null']
+          description: null enquanto aberta
+          properties:
+            decidedAt: { type: string, format: date-time }
+            archiveReason: { type: [string, 'null'] }
+            penalties:
+              type: array
+              items:
+                type: object
+                properties:
+                  id: { type: string, format: uuid }
+                  type: { type: string, enum: [warning, suspension, ban] }
+                  status: { type: string, enum: [active, ended, reverted] }
+                  endsAt: { type: [string, 'null'], format: date-time }
+    OccurrenceDecisionRequest:
+      type: object
+      additionalProperties: false
+      required: [decision, reason]
+      properties:
+        decision: { type: string, enum: [warning, suspension, ban, archive] }
+        reason: { type: string, minLength: 1, maxLength: 500, description: Motivo da penalidade ou justificativa do arquivamento }
+        endsAt: { type: string, format: date-time, description: Obrigatório e futuro na suspensão; recusado nas outras decisões }
+    OccurrenceDecision:
+      type: object
+      required: [occurrenceId, status, decidedAt, penalty, accountStatus]
+      properties:
+        occurrenceId: { type: string, format: uuid }
+        status: { type: string, enum: [penalized, archived] }
+        decidedAt: { type: string, format: date-time }
+        penalty:
+          type: [object, 'null']
+          properties:
+            id: { type: string, format: uuid }
+            type: { type: string, enum: [warning, suspension, ban] }
+            status: { type: string, enum: [active] }
+            startsAt: { type: string, format: date-time }
+            endsAt: { type: [string, 'null'], format: date-time }
+        accountStatus: { type: string, enum: [pending, active, suspended, banned, inactive], description: Estado da conta depois da decisão }
+    ReasonRequest:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason: { type: string, minLength: 1, maxLength: 500 }
+    Notification:
+      type: object
+      description: Uma notificação na lista do usuário (#555)
+      required: [id, type, reference, read, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        type:
+          type: string
+          enum: [reservation_requested, reservation_accepted, reservation_rejected, payment_approved, reservation_checked_in,
+                 reservation_checked_out, service_started, service_finished, provider_validation_approved,
+                 provider_validation_rejected, new_message, penalty_applied,
+                 penalty_ended, penalty_reverted, account_reactivated]
+          description: Os tipos sem produtor ainda (reservation_checked_out, service_started e service_finished) entram com a #545 e a #570
+        reference:
+          type: [object, 'null']
+          description: A tela que a notificação abre. null só em notificação antiga de tipo que a #554 não conhecia
+          required: [type, id]
+          properties:
+            type: { type: string, enum: [contract, conversation, provider_validation, penalty, account] }
+            id: { type: string, format: uuid }
+        read: { type: boolean }
+        createdAt: { type: string, format: date-time }
     ConversationMessage:
       type: object
       required: [id, author, text, sentAt]
@@ -2470,6 +3061,25 @@ components:
         startDate: { type: string, format: date }
         endDate: { type: [string, 'null'], format: date }
         totalValue: { type: number, description: Valor total da contratação (snapshot da solicitação), example: 240.1 }
+    ContractTimeline:
+      type: object
+      description: Linha do tempo do acompanhamento da contratação (#542)
+      required: [contractId, type, status, items]
+      properties:
+        contractId: { type: string, format: uuid }
+        type: { type: string, enum: [hospedagem, visita, passeio] }
+        status: { type: string, enum: [requested, awaiting_payment, accepted, checked_in, checked_out, completed, rejected, cancelled] }
+        items:
+          type: array
+          description: Ordem cronológica crescente (`at`, com desempate por id)
+          items:
+            type: object
+            required: [kind, at, description, photoUrl]
+            properties:
+              kind: { type: string, enum: [check_in, start, routine, medication, check_out, end] }
+              at: { type: string, format: date-time }
+              description: { type: [string, 'null'] }
+              photoUrl: { type: [string, 'null'], description: URL temporária da foto do registro }
     ContractPayment:
       type: object
       description: Resultado da tentativa de pagamento (#530). Nunca traz dado do cartão

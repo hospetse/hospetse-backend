@@ -179,17 +179,20 @@ function periodFor(status) {
 
 // Reservas compatíveis com o Host (espécie e porte). As que ocupam vaga respeitam a capacidade do Host e não
 // põem o mesmo pet em dois lugares no mesmo dia; quando não cabem, viram solicitação pendente.
+// Devolve uma referência leve de cada reserva (índices do Tutor e do Host), para o users.json do k6 (#578).
 async function generateReservations(total, tutors, hosts) {
     const occupancy = new Map();
     const petDays = new Set();
+    const refs = [];
     let rows = [];
-    let created = 0;
     let attempts = 0;
-    while (created < total && attempts < total * 20) {
+    while (refs.length < total && attempts < total * 20) {
         attempts += 1;
-        const tutor = faker.helpers.arrayElement(tutors);
+        const tutorIndex = faker.number.int(tutors.length - 1);
+        const hostIndex = faker.number.int(hosts.length - 1);
+        const tutor = tutors[tutorIndex];
         const pet = faker.helpers.arrayElement(tutor.pets);
-        const host = faker.helpers.arrayElement(hosts);
+        const host = hosts[hostIndex];
         if (!host.acceptedSpecies.includes(pet.petSpecies) || !host.acceptedSizes.includes(pet.petSize)) continue;
 
         let status = faker.helpers.arrayElement(STATUSES);
@@ -207,8 +210,10 @@ async function generateReservations(total, tutors, hosts) {
                 status = 'requested';
             }
         }
+        const id = randomUUID();
+        refs.push({ id, status, tutor: tutorIndex, host: hostIndex });
         rows.push({
-            id: randomUUID(),
+            id,
             petId: pet.id,
             tutorId: tutor.tutorId,
             serviceId: host.serviceId,
@@ -221,25 +226,30 @@ async function generateReservations(total, tutors, hosts) {
             dailyPrice: host.price,
             totalValue: host.price * nights,
         });
-        created += 1;
         if (rows.length === BATCH) {
             await insert('reservation', rows);
             rows = [];
         }
     }
     await insert('reservation', rows);
-    return created;
+    return refs;
 }
 
-// Conversas entre Tutor e Host com 2 a 10 mensagens alternando os lados
-async function generateConversations(total, tutors, hosts) {
+// Conversas entre Tutor e Host com 2 a 10 mensagens alternando os lados. Metade é de uma reserva (#548), que a API
+// atende e o k6 (#578) usa no histórico e no envio. A outra metade é de antes da solicitação (RN-15, reservation_id nulo):
+// dado válido do produto, mas a API ainda responde 404 para ela (sem participantes pela regra da #548), então o k6 não a chama.
+async function generateConversations(total, reservations, tutors, hosts) {
+    const linked = faker.helpers.shuffle(reservations).slice(0, Math.ceil(total / 2));
+    const refs = [];
     for (let start = 0; start < total; start += BATCH) {
         const conversations = [], messages = [];
         for (let i = start; i < Math.min(start + BATCH, total); i++) {
+            const reservation = i % 2 === 0 ? linked[i / 2] : undefined;
             const conversation = {
                 id: randomUUID(),
-                tutorId: faker.helpers.arrayElement(tutors).tutorId,
-                providerId: faker.helpers.arrayElement(hosts).providerId,
+                reservationId: reservation?.id ?? null,
+                tutorId: reservation ? tutors[reservation.tutor].tutorId : faker.helpers.arrayElement(tutors).tutorId,
+                providerId: reservation ? hosts[reservation.host].providerId : faker.helpers.arrayElement(hosts).providerId,
                 status: faker.helpers.arrayElement(CONVERSATION_STATUSES),
                 createdAt: fromToday(-faker.number.int({ min: 1, max: 60 })),
             };
@@ -253,10 +263,12 @@ async function generateConversations(total, tutors, hosts) {
                 });
             }
             conversations.push(conversation);
+            refs.push({ id: conversation.id, reservation: reservation?.id ?? null });
         }
         await insert('conversation', conversations);
         await insert('message', messages);
     }
+    return refs;
 }
 
 const TABLES = ['users', 'addresses', 'tutors', 'pets', 'providers', 'hotel_details', 'services', 'provider_blocked_dates',
@@ -272,14 +284,17 @@ try {
         const hosts = await generateHosts(options.hosts);
         console.log(`Hosts: ok (${options.hosts})`);
         const reservations = await generateReservations(options.reservations, tutors, hosts);
-        if (reservations < options.reservations) console.log(`Aviso: só ${reservations} reservas compatíveis geradas.`);
-        await generateConversations(options.conversations, tutors, hosts);
+        if (reservations.length < options.reservations) console.log(`Aviso: só ${reservations.length} reservas compatíveis geradas.`);
+        const conversations = await generateConversations(options.conversations, reservations, tutors, hosts);
 
         // Para o script do k6 (#578) assinar os tokens pelo sub e montar as requisições. Fora do git (.gitignore)
         mkdirSync(OUTPUT, { recursive: true });
         writeFileSync(new URL('users.json', OUTPUT), JSON.stringify({
-            tutors: tutors.map(({ authUserId, pets }) => ({ authUserId, petIds: pets.map((pet) => pet.id) })),
-            hosts: hosts.map(({ authUserId, providerId, serviceId }) => ({ authUserId, providerId, serviceId })),
+            tutors: tutors.map(({ authUserId, pets }) => ({ authUserId, petIds: pets.map((pet) => pet.id), pets })),
+            hosts: hosts.map(({ authUserId, providerId, serviceId, acceptedSpecies, acceptedSizes }) => ({ authUserId, providerId, serviceId, acceptedSpecies, acceptedSizes })),
+            // tutor e host são índices nas listas acima
+            reservations,
+            conversations,
         }));
         console.log('Usuários gerados em prisma/load/output/users.json');
     }

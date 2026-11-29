@@ -26,8 +26,9 @@ export function isAdult(birthDate, today = new Date().toISOString().slice(0, 10)
 // Motivo do bloqueio da contratação (TSK-05 #263), ou null se pode contratar. Conta restrita vem antes do perfil.
 // pending não bloqueia: todo USER novo nasce assim, com o e-mail já confirmado pelo Auth.
 export function contractDenial(user) {
-    if (['blocked', 'suspended'].includes(user.status)) {
-        return new AppError('Conta bloqueada ou suspensa', 403, 'ACCOUNT_RESTRICTED');
+    // Estados restritos da conta (DA-01, #413). O código de cada estado no login é da #582
+    if (['suspended', 'banned', 'inactive'].includes(user.status)) {
+        return new AppError('Conta suspensa, banida ou inativa', 403, 'ACCOUNT_RESTRICTED');
     }
     if (user.profileStatus !== 'complete') {
         return new AppError('Complete seu perfil antes de contratar um serviço.', 403, 'PROFILE_INCOMPLETE');

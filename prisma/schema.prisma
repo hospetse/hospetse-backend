@@ -30,6 +30,7 @@ model User {
   email              String         @unique @db.VarChar(255)
   name               String         @db.VarChar(255)
   accountType        AccountType    @default(user) @map("account_type")
+  // pending (recém-criado), active, suspended (com prazo), banned ou inactive: DA-01, #413
   status             String         @default("pending") @db.VarChar(20)
   profileStatus      String         @default("incomplete") @map("profile_status") @db.VarChar(20)
   // Quando o perfil passou para complete (PBI-002)
@@ -42,6 +43,13 @@ model User {
   penalties          Penalty[]      @relation("PenalizedUser")
   sentMessages       Message[]
   appliedPenalties   Penalty[]      @relation("PenaltyAppliedBy")
+  revertedPenalties  Penalty[]      @relation("PenaltyRevertedBy")
+  occurrences        Occurrence[]   @relation("OccurrenceTarget")
+  decidedOccurrences Occurrence[]   @relation("OccurrenceDecidedBy")
+  reportsMade        Report[]       @relation("ReportReporter")
+  reportsReceived    Report[]       @relation("ReportTarget")
+  auditLogs          AuditLog[]
+  activityLogs       PetActivityLog[]
   updatedAt          DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   @@map("users")
@@ -289,13 +297,18 @@ model Reservation {
   rejectionReason  String?              @map("rejection_reason") @db.VarChar(500)
   decidedAt        DateTime?            @map("decided_at") @db.Timestamptz(3)
   checkedInAt      DateTime?            @map("checked_in_at") @db.Timestamptz(3)
+  checkedOutAt     DateTime?            @map("checked_out_at") @db.Timestamptz(3)
   startDate        DateTime             @map("start_date") @db.Timestamptz(3)
   endDate          DateTime?            @map("end_date") @db.Timestamptz(3)
   createdDate      DateTime             @default(now()) @map("created_date") @db.Timestamptz(3)
   totalValue       Decimal              @map("total_value") @db.Decimal(10, 2)
   // Snapshot da diária no momento da solicitação (#494): mudar o preço do serviço depois não altera a solicitação
   dailyPrice       Decimal?             @map("daily_price") @db.Decimal(10, 2)
+  // Valor da taxa em reais no momento da solicitação. Nulo quando esse dado não foi registrado.
+  platformFeeAmount Decimal?            @map("platform_fee_amount") @db.Decimal(10, 2)
   notes            String?              @db.VarChar(1000)
+  // Medicamentos informados pelo Tutor na solicitação (#539): preenchido, a rotina diária exige o registro da medicação
+  medications      String?              @db.VarChar(1000)
   // Header Idempotency-Key (#494): o reenvio da mesma intenção devolve a solicitação já criada
   idempotencyKey   String?              @map("idempotency_key") @db.VarChar(100)
   pet              Pet                  @relation(fields: [petId], references: [id])
@@ -303,6 +316,7 @@ model Reservation {
   service          Service              @relation(fields: [serviceId], references: [id])
   walkSlot         WalkSlot?            @relation(fields: [walkSlotId], references: [id])
   activityLogs     PetActivityLog[]
+  occurrences      Occurrence[]
   review           Review?
   transactions     PaymentTransaction[]
   financialEntries FinancialEntry[]
@@ -352,7 +366,12 @@ model PetActivityLog {
   description   String?
   photoUrl      String?     @map("photo_url") @db.VarChar(2048)
   registeredAt  DateTime    @default(now()) @map("registered_at") @db.Timestamptz(3)
+  // Quem registrou (#539). Nulo nos registros anteriores à rotina diária
+  authorId      String?     @map("author_id") @db.Uuid
+  // Quando a medicação foi dada (#539): só no activity_type medication
+  administeredAt DateTime?  @map("administered_at") @db.Timestamptz(3)
   reservation   Reservation @relation(fields: [reservationId], references: [id], onDelete: Cascade)
+  author        User?       @relation(fields: [authorId], references: [id], onDelete: Restrict)
 
   @@index([reservationId, registeredAt])
   @@map("pet_activity_logs")
@@ -452,7 +471,7 @@ model FinancialEntry {
   reservationId   String             @map("reservation_id") @db.Uuid
   tutorId         String             @map("tutor_id") @db.Uuid
   providerId      String             @map("provider_id") @db.Uuid
-  // payment ou correction
+  // payment, host_net ou correction
   type            String             @db.VarChar(20)
   amount          Decimal            @db.Decimal(10, 2)
   // approved ou rejected
@@ -528,11 +547,14 @@ model Message {
   senderType     SenderType   @map("sender_type")
   // Quem enviou (#548). senderType diz o papel; mensagens antigas não têm
   senderUserId   String?      @map("sender_user_id") @db.Uuid
+  // Id gerado pelo App para a mensagem (#557): o reenvio com o mesmo clientId devolve a mensagem já gravada
+  clientId       String?      @map("client_id") @db.VarChar(100)
   content        String
   sentAt         DateTime     @default(now()) @map("sent_at") @db.Timestamptz(3)
   conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   sender         User?        @relation(fields: [senderUserId], references: [id])
 
+  @@unique([conversationId, senderUserId, clientId])
   @@index([conversationId, sentAt])
   @@index([conversationId, sentAt, id])
   @@index([senderUserId])
@@ -552,30 +574,119 @@ model ProviderFaq {
 }
 
 model Notification {
-  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  userId    String   @map("user_id") @db.Uuid
-  type      String   @db.VarChar(100)
-  content   String
-  read      Boolean  @default(false)
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId        String   @map("user_id") @db.Uuid
+  type          String   @db.VarChar(100)
+  content       String
+  read          Boolean  @default(false)
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  // Chave do evento (#554): o mesmo evento gera sempre a mesma chave, e o UNIQUE com o destinatário impede a duplicata.
+  // NULL só em linhas antigas que repetiam um evento (o backfill deixa a chave só na primeira)
+  eventKey      String?  @map("event_key") @db.VarChar(150)
+  // A tela que a notificação abre no App (#555): contract, conversation ou provider_validation
+  referenceType String?  @map("reference_type") @db.VarChar(30)
+  referenceId   String?  @map("reference_id") @db.Uuid
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  @@unique([userId, eventKey])
   @@index([userId, read, createdAt])
   @@map("notifications")
 }
 
+// Penalidade (#413): advertência, suspensão com data de fim ou banimento (sem multa, DA-11), sempre de uma ocorrência.
+// status: active (vigente), ended (fim automático, #415) ou reverted (pelo Administrador, com motivo, DA-10)
 model Penalty {
-  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  userId      String   @map("user_id") @db.Uuid
-  appliedById String   @map("applied_by") @db.Uuid
-  type        String   @db.VarChar(20)
-  reason      String
-  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
-  user        User     @relation("PenalizedUser", fields: [userId], references: [id])
-  appliedBy   User     @relation("PenaltyAppliedBy", fields: [appliedById], references: [id])
-  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id             String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId         String      @map("user_id") @db.Uuid
+  appliedById    String      @map("applied_by") @db.Uuid
+  type           String      @db.VarChar(20)
+  reason         String
+  // Opcional só nas penalidades antigas, anteriores à ocorrência
+  occurrenceId   String?     @map("occurrence_id") @db.Uuid
+  status         String      @default("active") @db.VarChar(20)
+  startsAt       DateTime    @default(now()) @map("starts_at") @db.Timestamptz(3)
+  endsAt         DateTime?   @map("ends_at") @db.Timestamptz(3)
+  // Ciência do usuário (aviso após o login, AC-05)
+  acknowledgedAt DateTime?   @map("acknowledged_at") @db.Timestamptz(3)
+  revertedById   String?     @map("reverted_by") @db.Uuid
+  revertedAt     DateTime?   @map("reverted_at") @db.Timestamptz(3)
+  revertReason   String?     @map("revert_reason")
+  createdAt      DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  user           User        @relation("PenalizedUser", fields: [userId], references: [id])
+  appliedBy      User        @relation("PenaltyAppliedBy", fields: [appliedById], references: [id])
+  revertedBy     User?       @relation("PenaltyRevertedBy", fields: [revertedById], references: [id], onDelete: Restrict)
+  occurrence     Occurrence? @relation(fields: [occurrenceId], references: [id], onDelete: Restrict)
+  updatedAt      DateTime    @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   @@index([userId, createdAt])
   @@index([appliedById])
+  @@index([status, endsAt])
+  @@index([occurrenceId])
   @@map("penalties")
+}
+
+// Ocorrência (#413): nasce de uma denúncia (#581) ou de um incidente (DA-02) e termina penalizada ou arquivada (#414)
+model Occurrence {
+  id            String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  origin        String       @db.VarChar(20)
+  status        String       @default("open") @db.VarChar(20)
+  targetUserId  String       @map("target_user_id") @db.Uuid
+  reservationId String?      @map("reservation_id") @db.Uuid
+  description   String?
+  // Prazo de análise: 5 dias úteis para denúncia (RN-16)
+  dueAt         DateTime?    @map("due_at") @db.Timestamptz(3)
+  archiveReason String?      @map("archive_reason")
+  decidedById   String?      @map("decided_by") @db.Uuid
+  decidedAt     DateTime?    @map("decided_at") @db.Timestamptz(3)
+  createdAt     DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  targetUser    User         @relation("OccurrenceTarget", fields: [targetUserId], references: [id])
+  decidedBy     User?        @relation("OccurrenceDecidedBy", fields: [decidedById], references: [id], onDelete: Restrict)
+  reservation   Reservation? @relation(fields: [reservationId], references: [id], onDelete: SetNull)
+  reports       Report[]
+  penalties     Penalty[]
+
+  @@index([status, origin, createdAt])
+  @@index([targetUserId])
+  @@map("occurrences")
+}
+
+// Denúncia (#413, #581): de um usuário ou de um conteúdo dele (mensagem ou avaliação). Única por denunciante e item;
+// o denunciante nunca sai para o denunciado (RNF-PRI-05)
+model Report {
+  id           String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  reporterId   String     @map("reporter_id") @db.Uuid
+  targetType   String     @map("target_type") @db.VarChar(20)
+  targetId     String     @map("target_id") @db.Uuid
+  // Dono do alvo: o próprio usuário denunciado ou o autor do conteúdo
+  targetUserId String     @map("target_user_id") @db.Uuid
+  reason       String     @db.VarChar(40)
+  details      String?
+  occurrenceId String     @map("occurrence_id") @db.Uuid
+  createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  reporter     User       @relation("ReportReporter", fields: [reporterId], references: [id])
+  targetUser   User       @relation("ReportTarget", fields: [targetUserId], references: [id])
+  occurrence   Occurrence @relation(fields: [occurrenceId], references: [id])
+
+  @@unique([reporterId, targetType, targetId])
+  @@index([occurrenceId])
+  @@map("reports")
+}
+
+// Auditoria das ações administrativas (#413, RNF-PRI-03). Só inserção: o banco recusa UPDATE e DELETE (trigger)
+model AuditLog {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  // null = sistema (rotina do fim automático, #415)
+  actorId    String?  @map("actor_id") @db.Uuid
+  action     String   @db.VarChar(50)
+  entityType String   @map("entity_type") @db.VarChar(30)
+  entityId   String   @map("entity_id") @db.Uuid
+  reason     String?
+  // Só ids e valores do que mudou (LGPD)
+  data       Json?
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  actor      User?    @relation(fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@index([entityType, entityId, createdAt])
+  @@index([actorId])
+  @@map("audit_logs")
 }

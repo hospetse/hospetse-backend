@@ -1,6 +1,7 @@
 import { prisma } from '../lib/prisma.js';
 import { AppError } from '../lib/app-error.js';
 import { assertNotBlocked, assertPetFree, assertVacancy } from './availability.js';
+import { notify } from '../notifications/notification.service.js';
 
 const DECISION_FIELDS = { id: true, status: true, decidedAt: true, rejectionReason: true };
 
@@ -12,6 +13,49 @@ async function findOwnReservation(tx, hostId, id) {
     });
     if (!reservation) throw new AppError('Solicitação não encontrada', 404, 'NOT_FOUND');
     return reservation;
+}
+
+export function checkOutHostReservationService(host, id) {
+    return prisma.$transaction(async (tx) => {
+        const reservation = await tx.reservation.findFirst({
+            where: { id, service: { providerId: host.id } },
+            select: { status: true, tutorId: true, totalValue: true, platformFeeAmount: true, tutor: { select: { userId: true } } },
+        });
+        if (!reservation) throw new AppError('Solicitação não encontrada', 404, 'NOT_FOUND');
+        const notInProgress = new AppError('Apenas hospedagens em andamento podem receber check-out', 409, 'RESERVATION_NOT_IN_PROGRESS');
+        if (reservation.status !== 'checked_in') throw notInProgress;
+        if (reservation.platformFeeAmount === null) {
+            throw new AppError('A taxa da plataforma não foi registrada na solicitação', 409, 'PLATFORM_FEE_UNAVAILABLE');
+        }
+
+        const payment = await tx.paymentTransaction.findFirst({
+            where: { reservationId: id, type: 'payment', status: 'approved', value: reservation.totalValue },
+            select: { id: true },
+        });
+        if (!payment) throw new AppError('A hospedagem precisa de um pagamento aprovado pelo valor da contratação', 409, 'APPROVED_PAYMENT_REQUIRED');
+
+        const checkedOutAt = new Date();
+        const status = 'completed';
+        const { count } = await tx.reservation.updateMany({
+            where: { id, status: 'checked_in', service: { providerId: host.id } },
+            data: { status, checkedOutAt },
+        });
+        if (!count) throw notInProgress;
+
+        await tx.financialEntry.create({ data: {
+            transactionId: payment.id, reservationId: id, tutorId: reservation.tutorId, providerId: host.id,
+            type: 'host_net', amount: reservation.totalValue.minus(reservation.platformFeeAmount), status: 'approved',
+        } });
+        // Fim da hospedagem para o Tutor (#554): chave do evento e referência à contratação, como os outros produtores
+        await notify(tx, {
+            type: 'reservation_checked_out',
+            recipients: [reservation.tutor.userId],
+            eventKey: `reservation_checked_out:${id}`,
+            reference: { type: 'contract', id },
+            data: { reservationId: id },
+        });
+        return { id, status, checkedOutAt };
+    });
 }
 
 const alreadyDecided = () => new AppError('A solicitação já foi decidida', 409, 'RESERVATION_ALREADY_DECIDED');
@@ -35,12 +79,12 @@ export function checkInHostReservationService(host, id) {
         });
         if (!count) throw notConfirmed;
 
-        await tx.notification.create({
-            data: {
-                userId: reservation.tutor.userId,
-                type: 'reservation_checked_in',
-                content: JSON.stringify({ reservationId: id }),
-            },
+        await notify(tx, {
+            type: 'reservation_checked_in',
+            recipients: [reservation.tutor.userId],
+            eventKey: `reservation_checked_in:${id}`,
+            reference: { type: 'contract', id },
+            data: { reservationId: id },
         });
         return { id, status, checkedInAt };
     });
@@ -72,7 +116,16 @@ export function acceptHostReservationService(host, id) {
         await tx.$queryRaw`SELECT id FROM pets WHERE id = ${reservation.petId}::uuid FOR UPDATE`;
         await assertPetFree(tx, reservation.petId, reservation.startDate, reservation.endDate);
 
-        return decide(tx, id, { status: 'awaiting_payment' });
+        const decided = await decide(tx, id, { status: 'awaiting_payment' });
+        // Aceite para o Tutor (#554): é o aviso de que já pode pagar
+        await notify(tx, {
+            type: 'reservation_accepted',
+            recipients: [reservation.tutor.userId],
+            eventKey: `reservation_accepted:${id}`,
+            reference: { type: 'contract', id },
+            data: { reservationId: id },
+        });
+        return decided;
     // Quem espera a trava do Host conta esse tempo no timeout; os 5 s padrão não cobrem dois aceites seguidos com a latência do Railway
     }, { timeout: 15000 });
 }
@@ -83,13 +136,13 @@ export function rejectHostReservationService(host, id, reason) {
     return prisma.$transaction(async (tx) => {
         const reservation = await findOwnReservation(tx, host.id, id);
         const decided = await decide(tx, id, { status: 'rejected', rejectionReason: reason });
-        await tx.notification.create({
-            data: {
-                userId: reservation.tutor.userId,
-                type: 'reservation_rejected',
-                // JSON para a entrega (FT-026) montar o texto e o link da solicitação
-                content: JSON.stringify({ reservationId: id, reason }),
-            },
+        await notify(tx, {
+            type: 'reservation_rejected',
+            recipients: [reservation.tutor.userId],
+            eventKey: `reservation_rejected:${id}`,
+            reference: { type: 'contract', id },
+            // [assunção] O motivo fica: o Tutor já o vê na solicitação. JSON para a entrega (FT-026) montar o texto e o link
+            data: { reservationId: id, reason },
         });
         return decided;
     });

@@ -16,7 +16,7 @@ export async function createReservationController(req, res) {
     try {
         const tutor = requireTutor(req.user);
         const idempotencyKey = req.get('Idempotency-Key');
-        const { serviceId, petId, startDate, endDate, notes, ...extra } = req.body ?? {};
+        const { serviceId, petId, startDate, endDate, notes, medications, ...extra } = req.body ?? {};
 
         // Lista todos os campos inválidos de uma vez
         const details = [];
@@ -36,6 +36,10 @@ export async function createReservationController(req, res) {
         else if (isRealDate(startDate) && endDate <= startDate) invalid('endDate', 'deve ser depois de startDate');
 
         if (!isOptional(notes) && (typeof notes !== 'string' || notes.trim().length > 1000)) invalid('notes', 'até 1000 caracteres');
+        // Medicamentos do pet na hospedagem (#539): quando informados, o Host precisa registrar a medicação na rotina diária
+        if (!isOptional(medications) && (typeof medications !== 'string' || medications.trim().length > 1000)) {
+            invalid('medications', 'até 1000 caracteres');
+        }
         for (const field of Object.keys(extra)) invalid(field, 'não faz parte do contrato');
 
         if (details.length) {
@@ -49,6 +53,7 @@ export async function createReservationController(req, res) {
             startDate: new Date(startDate),
             endDate: new Date(endDate),
             notes: isOptional(notes) ? null : notes.trim(),
+            medications: isOptional(medications) || medications.trim() === '' ? null : medications.trim(),
         });
         // 201 na criação; 200 no reenvio da mesma intenção, com a mesma solicitação
         return res.status(created ? 201 : 200).json(toResponse(reservation));
@@ -74,6 +79,7 @@ function toResponse(reservation) {
         dailyPrice: Number(reservation.dailyPrice),
         totalValue: Number(reservation.totalValue),
         notes: reservation.notes,
+        medications: reservation.medications,
         createdAt: reservation.createdDate.toISOString(),
     };
 }

@@ -169,7 +169,7 @@ test('filtra por papel tutor, provider e admin', async () => {
 test('filtra por estado da conta', async () => {
     const q = mark();
     const byStatus = {};
-    for (const status of ['active', 'blocked', 'suspended', 'pending']) byStatus[status] = await createUser({ name: `Estado ${q}`, status });
+    for (const status of ['pending', 'active', 'suspended', 'banned', 'inactive']) byStatus[status] = await createUser({ name: `Estado ${q}`, status });
 
     for (const [status, user] of Object.entries(byStatus)) {
         const res = await list({ q, status });
@@ -177,13 +177,13 @@ test('filtra por estado da conta', async () => {
         assert.strictEqual(res.data.items[0].status, status);
     }
     // os filtros se somam
-    await createTutor(byStatus.blocked);
-    assert.deepStrictEqual(ids(await list({ q, status: 'blocked', role: 'tutor' })), [byStatus.blocked.id]);
+    await createTutor(byStatus.banned);
+    assert.deepStrictEqual(ids(await list({ q, status: 'banned', role: 'tutor' })), [byStatus.banned.id]);
     assert.deepStrictEqual(ids(await list({ q, status: 'active', role: 'tutor' })), []);
 });
 
 test('lista recusa parâmetro inválido com todos os details', async () => {
-    const res = await http.get('/api/v1/admin/users?q=a&role=host&status=banned&page=0&pageSize=51&sort=name&role=tutor', await bearer(admin));
+    const res = await http.get('/api/v1/admin/users?q=a&role=host&status=blocked&page=0&pageSize=51&sort=name&role=tutor', await bearer(admin));
 
     assert.strictEqual(res.status, 400);
     assert.strictEqual(res.data.code, 'VALIDATION_ERROR');
