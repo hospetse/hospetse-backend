@@ -43,7 +43,8 @@ test('contratação: perfil incompleto bloqueia com PROFILE_INCOMPLETE', () => {
 
 test('contratação: conta suspensa ou bloqueada vem antes do perfil', () => {
     assert.strictEqual(contractDenial({ status: 'suspended', profileStatus: 'incomplete' }).code, 'ACCOUNT_RESTRICTED');
-    assert.strictEqual(contractDenial({ status: 'blocked', profileStatus: 'complete' }).code, 'ACCOUNT_RESTRICTED');
+    assert.strictEqual(contractDenial({ status: 'banned', profileStatus: 'complete' }).code, 'ACCOUNT_RESTRICTED');
+    assert.strictEqual(contractDenial({ status: 'inactive', profileStatus: 'complete' }).code, 'ACCOUNT_RESTRICTED');
 });
 
 test('contratação: perfil completo com conta active ou pending pode contratar', () => {
@@ -53,6 +54,6 @@ test('contratação: perfil completo com conta active ou pending pode contratar'
 });
 
 test('contratação: a camada de service lança o mesmo erro da guarda', () => {
-    assert.throws(() => assertCanContract({ status: 'blocked', profileStatus: 'complete' }), { statusCode: 403, code: 'ACCOUNT_RESTRICTED' });
+    assert.throws(() => assertCanContract({ status: 'banned', profileStatus: 'complete' }), { statusCode: 403, code: 'ACCOUNT_RESTRICTED' });
     assert.doesNotThrow(() => assertCanContract({ status: 'active', profileStatus: 'complete' }));
 });

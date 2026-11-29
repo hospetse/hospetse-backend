@@ -14,7 +14,7 @@ process.env.JWT_PUBLIC_KEY = await exportSPKI(publicKey);
 const USERS = {
     incompleto: { status: 'pending', profileStatus: 'incomplete', tutor: null },
     suspenso: { status: 'suspended', profileStatus: 'complete', tutor: null },
-    bloqueado: { status: 'blocked', profileStatus: 'incomplete', tutor: null },
+    bloqueado: { status: 'banned', profileStatus: 'incomplete', tutor: null },
     completo: { status: 'active', profileStatus: 'complete', tutor: null },
 };
 const { prisma } = await import('../src/lib/prisma.js');

@@ -2230,7 +2230,7 @@ components:
           type: array
           description: Vazia quando o usuário ainda não tem perfil nem papel
           items: { type: string, enum: [tutor, provider, admin] }
-        status: { type: string, enum: [active, blocked, suspended, pending], description: '[assunção] valores de hoje; a #413 revê os estados da conta.' }
+        status: { type: string, enum: [pending, active, suspended, banned, inactive], description: 'Estado da conta (DA-01, #413): pending (recém-criada), active, suspended (com prazo), banned ou inactive.' }
         createdAt: { type: string, format: date-time }
 
     AdminUserDetail:
@@ -2241,7 +2241,7 @@ components:
         name: { type: string }
         emailMasked: { type: string, example: l***@outlook.com.br }
         accountType: { type: string, enum: [user, admin] }
-        status: { type: string, enum: [active, blocked, suspended, pending], description: '[assunção] valores de hoje; a #413 revê os estados da conta.' }
+        status: { type: string, enum: [pending, active, suspended, banned, inactive], description: 'Estado da conta (DA-01, #413): pending (recém-criada), active, suspended (com prazo), banned ou inactive.' }
         profileStatus: { type: string, enum: [incomplete, complete] }
         roles: { type: array, items: { type: string, enum: [tutor, provider, admin] } }
         createdAt: { type: string, format: date-time }
