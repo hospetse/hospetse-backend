@@ -55,9 +55,10 @@ export function transferFees(env = process.env) {
 // liberação, segura o valor: aberta, ou penalizada contra o próprio prestador (concluída com ressalva). Arquivada, ou com
 // penalidade só do Tutor, libera. Uma ocorrência aberta depois da liberação não puxa de volta o que já entrou no saldo.
 // shortcut: penalizada contra o prestador fica retida sem prazo; quem decide o destino desse valor é o estorno (#590)
-export function entryStatus({ finishedAt, occurrences }, providerUserId, now) {
+// Estorno em análise ou pedido ao Stripe (#590) também retém: o valor do prestador ainda pode mudar.
+export function entryStatus({ finishedAt, occurrences, refundPending = false }, providerUserId, now) {
     const availableAt = addBusinessDays(finishedAt, RELEASE_BUSINESS_DAYS);
-    const held = occurrences.some((occurrence) => occurrence.createdAt < availableAt
+    const held = refundPending || occurrences.some((occurrence) => occurrence.createdAt < availableAt
         && (occurrence.status === 'open' || (occurrence.status === 'penalized' && occurrence.targetUserId === providerUserId)));
     const status = held ? 'held' : availableAt <= now ? 'available' : 'pending';
     return { status, availableAt };
