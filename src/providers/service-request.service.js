@@ -5,7 +5,7 @@ import { notify } from '../notifications/notification.service.js';
 import { OCCUPYING, overlaps } from '../reservations/availability.js';
 import { accepts } from '../reservations/create-reservation.service.js';
 import { assertCanContract } from '../users/profile-policy.js';
-import { asTime, careInstant, localStamp } from './care-availability.service.js';
+import { asTime, careInstant, findApprovedCare, localStamp } from './care-availability.service.js';
 
 const REQUEST_FIELDS = {
     id: true, status: true, serviceId: true, petId: true, startsAt: true, endsAt: true, totalValue: true, createdAt: true,
@@ -60,25 +60,33 @@ async function requestPeriod(tx, provider, { date, startTime, endTime }) {
         throw new AppError('Payload inválido', 400, 'VALIDATION_ERROR', [{ field: 'startTime', message: 'não pode estar no passado' }]);
     }
     const endsAt = visitEnd ?? new Date(startsAt.getTime() + provider.petWalkerDetail.durationWalk * 60_000);
+    const day = await assertServiceRequestProviderFree(tx, provider.id, startsAt, endsAt);
+    return { startsAt, endsAt, day };
+}
+
+async function assertServiceRequestProviderFree(tx, providerId, startsAt, endsAt) {
+    const localStart = localStamp(startsAt);
     const localEnd = localStamp(endsAt);
+    const date = localStart.slice(0, 10);
     const day = new Date(`${date}T00:00:00Z`);
     const unavailable = new AppError('O prestador não atende nesse horário', 409, 'PERIOD_UNAVAILABLE');
     if (localEnd.slice(0, 10) !== date) throw unavailable;
 
     const [hours, block, legacyBooking, booking] = await Promise.all([
         tx.providerWorkingHours.findFirst({ where: {
-            providerId: provider.id, dayOfWeek: day.getUTCDay(), startTime: { lte: asTime(startTime) }, endTime: { gte: asTime(localEnd.slice(11, 16)) },
+            providerId, dayOfWeek: day.getUTCDay(),
+            startTime: { lte: asTime(localStart.slice(11, 16)) }, endTime: { gte: asTime(localEnd.slice(11, 16)) },
         }, select: { id: true } }),
-        tx.providerBlockedDate.findUnique({ where: { providerId_date: { providerId: provider.id, date: day } }, select: { id: true } }),
+        tx.providerBlockedDate.findUnique({ where: { providerId_date: { providerId, date: day } }, select: { id: true } }),
         tx.reservation.findFirst({ where: {
-            service: { providerId: provider.id }, status: { in: OCCUPYING }, ...overlaps(startsAt, endsAt),
+            service: { providerId }, status: { in: OCCUPYING }, ...overlaps(startsAt, endsAt),
         }, select: { id: true } }),
         tx.serviceRequest.findFirst({ where: {
-            service: { providerId: provider.id }, status: { in: OCCUPYING }, startsAt: { lt: endsAt }, endsAt: { gt: startsAt },
+            service: { providerId }, status: { in: OCCUPYING }, startsAt: { lt: endsAt }, endsAt: { gt: startsAt },
         }, select: { id: true } }),
     ]);
     if (!hours || block || legacyBooking || booking) throw unavailable;
-    return { startsAt, endsAt, day };
+    return day;
 }
 
 async function assertServiceRequestPetFree(tx, petId, { startsAt, endsAt, day }) {
@@ -133,4 +141,74 @@ export async function createServiceRequest(user, tutor, data) {
         }
         throw error;
     }
+}
+
+export async function listReceivedServiceRequests(user, { page, pageSize }) {
+    const provider = await findApprovedCare(user);
+    const where = { status: 'requested', service: { providerId: provider.id } };
+    const [requests, total] = await prisma.$transaction([
+        prisma.serviceRequest.findMany({
+            where,
+            select: {
+                id: true, status: true, startsAt: true, endsAt: true, totalValue: true, serviceAddress: true, medications: true,
+                tutor: { select: { name: true } }, pet: { select: { id: true, petName: true } },
+            },
+            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+            skip: (page - 1) * pageSize,
+            take: pageSize,
+        }),
+        prisma.serviceRequest.count({ where }),
+    ], { isolationLevel: 'RepeatableRead' });
+    return {
+        items: requests.map((request) => ({
+            id: request.id, status: request.status, tutor: request.tutor, pet: { id: request.pet.id, name: request.pet.petName },
+            startsAt: request.startsAt, endsAt: request.endsAt, neighborhood: request.serviceAddress.neighborhood ?? null,
+            totalValue: Number(request.totalValue), requiresMedicationConfirmation: request.medications.length > 0,
+        })),
+        page, pageSize, total,
+    };
+}
+
+export function decideServiceRequest(user, id, { decision, reason, confirmsMedicationResponsibility }) {
+    return prisma.$transaction(async (tx) => {
+        // Mesma ordem do aceite de hospedagem: prestador antes do pet.
+        await tx.$queryRaw`SELECT id FROM providers WHERE user_id = ${user.id}::uuid FOR UPDATE`;
+        const provider = await findApprovedCare(user, tx);
+        const where = { id, service: { providerId: provider.id } };
+        const request = await tx.serviceRequest.findFirst({
+            where,
+            select: { status: true, startsAt: true, endsAt: true, petId: true, medications: true, tutor: { select: { userId: true } } },
+        });
+        if (!request) throw new AppError('Solicitação não encontrada', 404, 'NOT_FOUND');
+        const alreadyDecided = new AppError('A solicitação já foi decidida', 409, 'RESERVATION_ALREADY_DECIDED');
+        if (request.status !== 'requested') throw alreadyDecided;
+
+        const accepting = decision === 'accept';
+        if (accepting) {
+            if (request.medications.length && confirmsMedicationResponsibility !== true) {
+                throw new AppError('Payload inválido', 400, 'VALIDATION_ERROR', [
+                    { field: 'confirmsMedicationResponsibility', message: 'confirme a responsabilidade pela administração de medicamentos' },
+                ]);
+            }
+            const { startsAt, endsAt, petId } = request;
+            await tx.$queryRaw`SELECT id FROM pets WHERE id = ${petId}::uuid FOR UPDATE`;
+            if (startsAt < new Date()) throw new AppError('O período não está mais disponível', 409, 'PERIOD_UNAVAILABLE');
+            const day = await assertServiceRequestProviderFree(tx, provider.id, startsAt, endsAt);
+            await assertServiceRequestPetFree(tx, petId, { startsAt, endsAt, day });
+        }
+
+        const status = accepting ? 'awaiting_payment' : 'rejected';
+        const decidedAt = new Date();
+        const rejectionReason = accepting ? null : reason;
+        const { count } = await tx.serviceRequest.updateMany({
+            where: { ...where, status: 'requested' }, data: { status, decidedAt, rejectionReason },
+        });
+        if (!count) throw alreadyDecided;
+        const type = accepting ? 'reservation_accepted' : 'reservation_rejected';
+        await notify(tx, {
+            type, recipients: [request.tutor.userId], eventKey: `${type}:${id}`,
+            reference: { type: 'contract', id }, data: { serviceRequestId: id },
+        });
+        return { id, status, decidedAt, rejectionReason };
+    }, { timeout: 15000 });
 }

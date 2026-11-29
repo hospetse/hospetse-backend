@@ -353,6 +353,8 @@ model ServiceRequest {
   idempotencyKey     String   @map("idempotency_key") @db.VarChar(100)
   createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt          DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  decidedAt          DateTime? @map("decided_at") @db.Timestamptz(3)
+  rejectionReason    String?  @map("rejection_reason") @db.VarChar(500)
   tutor              Tutor    @relation(fields: [tutorId], references: [id])
   pet                Pet      @relation(fields: [petId], references: [id])
   service            Service  @relation(fields: [serviceId], references: [id])
