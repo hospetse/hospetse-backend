@@ -16,6 +16,12 @@ export function parseReceivedServiceRequests(query) {
     const invalid = (field, message) => details.push({ field, message });
     checkQueryFields(query, ['page', 'pageSize'], invalid);
     const pagination = parsePagination(query, invalid);
+    const { page, pageSize } = pagination;
+    const validSize = !details.some(({ field }) => field === 'pageSize');
+    if (Number.isInteger(page) && (page > Number.MAX_SAFE_INTEGER
+        || (validSize && (page - 1) * pageSize > Number.MAX_SAFE_INTEGER))) {
+        invalid('page', 'página fora do intervalo suportado');
+    }
     return { details, pagination };
 }
 
