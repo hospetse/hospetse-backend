@@ -87,7 +87,7 @@ npm run load:generate -- --clean-only   # só limpa
 | Hosts | `hotel`, `approved` e `active` (aparecem na busca), capacidade de 1 a 10, uma diária de R$ 40 a R$ 250 e até 5 dias bloqueados nos próximos 90 |
 | Endereços | 10 cidades fixas, para a busca por cidade encontrar Hosts |
 | Reservas | `requested`, `awaiting_payment`, `accepted`, `rejected`, `checked_in` e `completed`, com datas coerentes com o status, pet compatível com o Host e preço da diária. As que ocupam vaga respeitam a capacidade do Host e não põem o mesmo pet em dois lugares no mesmo dia |
-| Conversas | Entre Tutor e Host, com 2 a 10 mensagens |
+| Conversas | 2 a 10 mensagens cada. Metade é de uma reserva (#548), usada pelo k6; a outra metade é de antes da solicitação (RN-15, sem reserva), que a API ainda não atende |
 
 Volumes de referência numa máquina de desenvolvimento, com os padrões: 11.000 usuários, 10.000 Tutores, cerca de 20.000 pets, 1.000 Hosts, 20.000 reservas, 2.000 conversas e cerca de 12.000 mensagens, em cerca de 5 s.
 
@@ -95,6 +95,55 @@ Volumes de referência numa máquina de desenvolvimento, com os padrões: 11.000
 
 - Pet Sitter e Pet Walker entram quando o modelo deles existir (#341).
 - Pagamentos (`payment_transactions`) e registro financeiro (`financial_entries`, #528) ainda não são gerados. A limpeza já usa `TRUNCATE`, que funciona com o trigger que recusa DELETE nessa tabela.
+
+## Teste de carga (#578)
+
+Script k6 (`load/carga.js`) com 1 escrita para cada 2 leituras na taxa de pico do RNF-DES-04 (116 escritas/s e 231 leituras/s por 10 min), com as metas de `docs/arquitetura/rnf-capacidade.md` como thresholds: se uma meta é ultrapassada, o k6 termina com código **99**. Tudo roda em Docker na máquina local (`load/docker-compose.yml`): banco `hospetse_load`, API com **1 vCPU e 1 GB** (a imagem do `Dockerfile` não copia o `.env`) e k6 1.0.0. Nenhuma requisição vai para o Railway nem para o Stripe: o script recusa `BASE_URL` fora de `localhost`, `127.0.0.1` e `api`, e nenhum cenário chama o pagamento.
+
+```bash
+# 1. Banco de carga e massa de dados (#577)
+docker compose -f load/docker-compose.yml up -d db
+export LOAD_DATABASE_URL=postgresql://postgres:load@localhost:55433/hospetse_load
+DATABASE_URL=$LOAD_DATABASE_URL npx prisma migrate deploy
+npm run load:generate -- --tutors=5000 --hosts=500 --reservations=30000 --conversations=5000
+
+# 2. Tokens e dados do k6 (load/output/, fora do git)
+npm run load:prepare
+
+# 3. API de carga com a chave do teste
+export JWT_PUBLIC_KEY="$(cat load/output/jwt-public.pem)"
+docker compose -f load/docker-compose.yml up -d --build api
+
+# 4. Conferir o script: 5% da taxa por 30 s. Saída 0 = todas as metas ok; 99 = alguma meta ultrapassada
+SCALE=0.05 DURATION=30s docker compose -f load/docker-compose.yml run --rm k6
+echo $?
+```
+
+Execução oficial (#579), com a máquina livre: pico por 10 min.
+
+```bash
+docker compose -f load/docker-compose.yml run --rm k6
+echo $?
+```
+
+Ao terminar, desligar tudo e apagar o banco de carga:
+
+```bash
+docker compose -f load/docker-compose.yml down -v
+```
+
+| Escrita (116/s) | Peso | Leitura (231/s) | Peso |
+| --- | --- | --- | --- |
+| Enviar mensagem (WebSocket `/ws`) | 40 | Busca de Hosts | 35 |
+| Criar solicitação | 15 | Detalhe do Host | 25 |
+| Aceitar (70%) ou recusar (30%) | 15 | Histórico do chat | 15 |
+| Cadastrar pet | 5 | Acompanhamento | 15 |
+| | | Minhas contratações | 10 |
+
+- **Registrar rotina** (25% das escritas no `rnf-capacidade.md`) fica de fora até a rota existir (#539); o peso dela é dividido entre as outras escritas.
+- **Erro (RNF-DES-07):** conta 5xx, timeout e falha de conexão. Respostas da regra de negócio são esperadas: 409 na solicitação e na decisão (sem vaga, período bloqueado, já decidida) e `CONVERSATION_CLOSED` no chat (a recusa durante o teste encerra a conversa).
+- **`dropped_iterations` tem que ser 0:** se o k6 descarta iterações, a proporção e a taxa não foram entregues.
+- **A máquina precisa estar livre:** o k6, a API e o banco dividem a CPU. Com a máquina ocupada (carga média acima do número de núcleos), o resultado piora e não vale como medição. Feche navegador e IDE antes da execução oficial.
 
 ## Pré-requisitos
 
@@ -586,7 +635,7 @@ O Tutor solicita hospedagem de um pet num serviço de um Host (Task #494, HSP-PB
 }
 ```
 
-- **Snapshot:** `dailyPrice` e `totalValue` são copiados do serviço no momento da solicitação. Se o Host mudar o preço depois, a solicitação não muda.
+- **Snapshot:** a solicitação grava a diária, o total (diária × noites) e o valor da taxa da plataforma. Alterações futuras no preço ou na taxa valem para novas solicitações. O valor da taxa é interno, e o Tutor continua pagando o `totalValue`.
 - **Pet aceito:** espécie, porte e raça do pet precisam estar nas listas do Host (`accepted_species`, `accepted_sizes`, `accepted_breeds`). Lista vazia = o Host não restringe.
 - **Idempotência:** a chave fica gravada com `UNIQUE (tutor_id, idempotency_key)`. Dois envios simultâneos com a mesma chave criam uma única solicitação.
 - A regra de contratação também é conferida no service (`assertCanContract`), e a gravação acontece numa transação junto com a checagem da agenda.
@@ -651,6 +700,29 @@ O Host responsável confirma a chegada do pet (#536). A rota não recebe body ne
 | `409` | `CHECK_IN_TOO_EARLY` | Data de início ainda não atingida |
 
 O app consulta `GET /api/v1/me/host/reservations?status=accepted` para encontrar reservas aptas ao check-in e `?status=checked_in` para acompanhar as que estão em andamento. A entrega da notificação ao Tutor segue o fluxo de notificações do projeto. Tolerância de janela, no-show e check-in tardio ficam fora da Sprint 8 conforme o PBI #213.
+
+## Check-out do Host: `PATCH /api/v1/reservations/{id}/check-out`
+
+Encerra uma hospedagem em andamento (#545). O Host vem do JWT e a reserva precisa pertencer a um serviço dele. A rota recebe o identificador na URL, sem body nem parâmetros de consulta.
+
+A transação muda a reserva de `checked_in` para `completed`, grava `checkedOutAt`, inclui um lançamento imutável `host_net` e registra `reservation_checked_out` para o Tutor. O líquido é o total da reserva menos a taxa em reais registrada na solicitação. Após a conclusão, a reserva sai da listagem em andamento e o telefone e o endereço do Tutor deixam de aparecer ao Host.
+
+| Status | Código | Caso |
+| --- | --- | --- |
+| `200` | — | Retorna `{ id, status: "completed", checkedOutAt }` |
+| `400` | `VALIDATION_ERROR` | Parâmetros fora do contrato |
+| `401` / `403` | `TOKEN_INVALID` / `HOST_REQUIRED` | Autenticação ou papel inválido |
+| `404` | `NOT_FOUND` / `USER_NOT_FOUND` | Reserva inexistente, inválida ou de outro Host, ou usuário do token não encontrado |
+| `409` | `RESERVATION_NOT_IN_PROGRESS` | Reserva fora de andamento ou check-out repetido |
+| `409` | `PLATFORM_FEE_UNAVAILABLE` | A taxa histórica não está registrada |
+| `409` | `APPROVED_PAYMENT_REQUIRED` | Não há pagamento aprovado pelo valor da reserva |
+| `500` | `INTERNAL_ERROR` | Falha inesperada. Se alguma gravação falhar, a transação inteira é revertida |
+
+`[provisório]` Na #545, Raul Jorge definiu 10% como taxa inicial por decisão arbitrária. Para alterar a taxa das novas solicitações de hospedagem, configure `RESERVATION_PLATFORM_FEE_PERCENT` no ambiente do back-end e reinicie o serviço. O padrão é 10%, e a configuração aceita valores de 0 a 100 com até duas casas decimais e ponto como separador (por exemplo, `12.5`). A taxa em reais é arredondada para centavos, com meio centavo arredondado para cima, e fica gravada na reserva para o cálculo do líquido no check-out.
+
+Reservas anteriores sem taxa registrada continuam retornando `409 PLATFORM_FEE_UNAVAILABLE`. O preenchimento retroativo depende de uma decisão sobre essas reservas (#545).
+
+Para executar o teste de integração do check-out, aplique as migrations em um schema PostgreSQL local vazio com prefixo `checkout_545_test_` e configure `CHECK_OUT_TEST_DATABASE_URL` apontando para ele. O teste cria lançamentos imutáveis. Use um schema descartável para cada rodada.
 
 ## Decisão do Host: `POST /api/v1/me/host/reservations/{id}/accept` e `/reject`
 

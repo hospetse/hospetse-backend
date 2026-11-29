@@ -1,0 +1,42 @@
+# Ambiente isolado do teste de carga (HSP-PBI-083-TSK-03 #578). Nada aqui aponta para o Railway:
+# o banco é local, a imagem da API não copia o .env (.dockerignore) e o gateway de pagamento não é chamado.
+# Passo a passo: README, seção "Teste de carga".
+name: hospetse-load
+
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: load
+      POSTGRES_DB: hospetse_load
+    # Só na máquina local, para o gerador de massa (#577) e as migrations
+    ports: ["127.0.0.1:55433:5432"]
+
+  api:
+    build: ..
+    depends_on: [db]
+    environment:
+      DATABASE_URL: postgresql://postgres:load@db:5432/hospetse_load
+      PORT: "3000"
+      # Chave pública gerada pelo `npm run load:prepare` (load/output/jwt-public.pem). Vazia, toda rota responde 401
+      JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:-}
+    # Menos recurso que o Railway (8 vCPU e 8 GB): se passa assim, a produção tem margem (rnf-capacidade.md, seção 7)
+    cpus: 1
+    mem_limit: 1g
+    ports: ["127.0.0.1:3001:3000"]
+
+  k6:
+    image: grafana/k6:1.0.0
+    profiles: [k6]
+    depends_on: [api]
+    volumes:
+      - ./carga.js:/scripts/carga.js:ro
+      - ./output:/data:ro
+    environment:
+      BASE_URL: http://api:3000
+      SCALE: ${SCALE:-1}
+      DURATION: ${DURATION:-10m}
+      READ_P95: ${READ_P95:-500}
+      SEARCH_P95: ${SEARCH_P95:-3000}
+      WRITE_P95: ${WRITE_P95:-1000}
+    command: ["run", "/scripts/carga.js"]
