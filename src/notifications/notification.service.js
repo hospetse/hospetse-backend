@@ -18,10 +18,16 @@ export const NOTIFICATION_TYPES = [
     'provider_validation_approved',
     'provider_validation_rejected',
     'new_message',
+    // Penalidade aplicada pelo Administrador (#414)
+    'penalty_applied',
+    // Fim automático, reversão e reativação (#415)
+    'penalty_ended',
+    'penalty_reverted',
+    'account_reactivated',
 ];
 
 // A tela que a notificação abre no App (#555)
-export const REFERENCE_TYPES = ['contract', 'conversation', 'provider_validation'];
+export const REFERENCE_TYPES = ['contract', 'conversation', 'provider_validation', 'penalty', 'account'];
 
 // Uma notificação por destinatário. eventKey identifica o evento (ex.: reservation_rejected:<reservationId>): reprocessar
 // o mesmo evento bate no UNIQUE (user_id, event_key) e o skipDuplicates (ON CONFLICT DO NOTHING) ignora sem abortar a transação.
