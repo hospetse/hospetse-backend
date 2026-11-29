@@ -12,5 +12,10 @@ const port = process.env.PORT;
 const server = app.listen(port, () => {
     console.log(`App listening on port ${port}`);
 });
+// Conexão parada fica aberta até 65 s (o padrão do Node é 5 s). Quem reaproveita a conexão (proxy do Railway, App, k6)
+// fecha antes do servidor, e a requisição não cai numa conexão que acabou de ser fechada ("connection reset", #579)
+server.keepAliveTimeout = 65000;
+// Precisa ser maior que o keepAliveTimeout, como pede a documentação do Node
+server.headersTimeout = 66000;
 // Chat em tempo real (#551): na mesma porta, pelo "Upgrade: websocket" em /ws
 attachChat(server);
