@@ -597,7 +597,7 @@ O serviço confere o pet ativo do Tutor, a compatibilidade, a aprovação do pre
 | `409` | `PERIOD_UNAVAILABLE` / `PET_ALREADY_BOOKED` / `IDEMPOTENCY_KEY_REUSED` | Horário indisponível, pet ocupado ou chave de outra intenção |
 | `500` | `INTERNAL_ERROR` | Falha inesperada |
 
-O pagamento da solicitação com ID próprio depende da integração com o fluxo de pagamento.
+O Tutor paga com o ID da solicitação em `POST /api/v1/contracts/{id}/payment`. O webhook confirma a solicitação. A taxa segue `RESERVATION_PLATFORM_FEE_PERCENT` (padrão 15%) e é gravada em reais quando a solicitação é criada. Alterar a configuração só afeta novas contratações.
 
 ## Solicitações recebidas e decisão de visita ou passeio (#567)
 
@@ -619,6 +619,27 @@ O aceite revalida o intervalo registrado, muda para `awaiting_payment` e bloquei
 **Pendências**
 
 - \[provisório\] O prazo de cancelamento automático por falta de resposta aguarda decisão da RN-02 no PBI #197.
+
+## Início, fim e acesso de visita ou passeio (#570)
+
+- `PATCH /api/v1/service-requests/{id}/start` muda `accepted` para `checked_in` na data do atendimento em `America/Sao_Paulo`.
+- `PATCH /api/v1/service-requests/{id}/finish` muda `checked_in` para `completed`. Com pagamento aprovado pelo valor original e taxa registrada, grava o líquido (`totalValue − platformFeeAmount`) e inclui o lançamento no saldo do prestador.
+- As duas rotas recebem `multipart/form-data`, com `file` (foto JPEG, PNG ou WebP até 5 MB), `latitude` e `longitude`. O fim também aceita `observations` com até 1000 caracteres. O cuidador deve estar ativo, aprovado e ser o destinatário da solicitação. O retorno inclui `id`, `status` e `recordedAt`.
+- `GET /api/v1/service-requests/{id}/access` entrega endereço, telefone e instruções ao cuidador destinatário na data do serviço, enquanto o estado é `accepted` ou `checked_in`. A resposta não fica em cache. Após a conclusão, a rota retorna `404`.
+- A transição, a evidência e a notificação são gravadas juntas. Na conclusão, o lançamento financeiro participa da mesma transação. As fotos são privadas, e o Tutor consulta as evidências da própria contratação, incluindo coordenadas e URL temporária, em `GET /api/v1/contracts/{id}/timeline`.
+
+| Status | `code` | Caso |
+| --- | --- | --- |
+| `200` | — | Etapa registrada ou dados de acesso liberados |
+| `400` | `VALIDATION_ERROR` | Foto, localização, observações ou campo inválido |
+| `401` | `TOKEN_INVALID` | JWT ausente ou inválido |
+| `403` | `PROVIDER_NOT_APPROVED` | Cuidador inativo ou não aprovado |
+| `404` | `NOT_FOUND` / `USER_NOT_FOUND` | Solicitação ou usuário indisponível |
+| `409` | `SERVICE_NOT_CONFIRMED` / `SERVICE_NOT_ON_DATE` / `SERVICE_NOT_IN_PROGRESS` / `SERVICE_EXECUTION_CONFLICT` | Estado, data ou transição concorrente |
+| `409` | `PLATFORM_FEE_UNAVAILABLE` / `APPROVED_PAYMENT_REQUIRED` | Taxa histórica ausente ou pagamento não aprovado pelo valor original |
+| `500` / `503` | `INTERNAL_ERROR` / `STORAGE_UNAVAILABLE` | Falha inesperada ou armazenamento indisponível |
+
+`[provisório, #570]` Solicitações de visita ou passeio anteriores à migration podem ter taxa ausente. O pagamento novo e a conclusão recusam esses casos até que seja definida uma regra retroativa para o valor histórico. Trajeto do passeio e checklist de encerramento ficam fora do PBI #208.
 
 ## Solicitação de hospedagem: `POST /api/v1/reservations`
 

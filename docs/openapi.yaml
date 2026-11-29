@@ -1989,6 +1989,7 @@ paths:
         O Tutor paga uma contratação em `awaiting_payment` com o token do cartão gerado pelo SDK do Stripe no App (ADR-016).
         Número e CVV nunca chegam ao back-end: o body aceita só `paymentMethodToken`, e qualquer outro campo é recusado.
         O valor é sempre o `totalValue` da contratação, nunca um valor vindo do App.
+        O identificador pode ser de hospedagem, visita ou passeio. Solicitações de visita ou passeio precisam ter taxa histórica registrada.
 
         **Idempotência:** uma `Idempotency-Key` por tentativa. Reenviar com a mesma chave (toque duplo, timeout) devolve a mesma
         tentativa sem nova cobrança, mesmo que a contratação já tenha sido confirmada. [assunção] Com a mesma chave e outro token,
@@ -2000,7 +2001,7 @@ paths:
       security:
         - userJwt: []
       parameters:
-        - { name: id, in: path, required: true, description: Id da contratação (reservation), schema: { type: string, format: uuid } }
+        - { name: id, in: path, required: true, description: ID da hospedagem ou da solicitação de visita ou passeio, schema: { type: string, format: uuid } }
         - name: Idempotency-Key
           in: header
           required: true
@@ -2040,6 +2041,7 @@ paths:
         '409':
           description: |
             `RESERVATION_NOT_PAYABLE`: a contratação não está em `awaiting_payment` ou já foi paga. O gateway não é chamado.
+            `PLATFORM_FEE_UNAVAILABLE`: a visita ou o passeio não tem taxa histórica registrada.
             `PAYMENT_IN_PROGRESS`: já existe uma tentativa pendente (outra chave); aguarde o resultado dela.
           content:
             application/json:
@@ -2052,7 +2054,7 @@ paths:
       operationId: getContractPayment
       summary: Comprovante do pagamento da contratação (#530)
       description: |
-        A tentativa de pagamento mais recente da contratação, com o status atual da contratação. O App consulta depois do 202
+        A tentativa de pagamento mais recente da hospedagem, visita ou passeio, com o status atual da contratação. O App consulta depois do 202
         até a tentativa sair de `pending` e a contratação passar para `accepted` (confirmação pelo webhook, #528).
         Consultar não exige perfil apto (só o JWT): quem não pode mais contratar continua vendo os próprios pagamentos.
 
@@ -2061,7 +2063,7 @@ paths:
       security:
         - userJwt: []
       parameters:
-        - { name: id, in: path, required: true, description: Id da contratação (reservation), schema: { type: string, format: uuid } }
+        - { name: id, in: path, required: true, description: ID da hospedagem ou da solicitação de visita ou passeio, schema: { type: string, format: uuid } }
       responses:
         '200':
           description: Tentativa mais recente
@@ -2084,12 +2086,12 @@ paths:
       summary: Linha do tempo do acompanhamento da contratação (#542)
       description: |
         O que aconteceu com o pet durante a contratação, em ordem cronológica crescente. Consultar não exige perfil apto, só ser o Tutor dela.
-        Hoje entram o check-in (#536) e os registros da hospedagem (`pet_activity_logs`). `check_out`, `start` e `end` entram com a #545 e a #570, sem mudar o contrato.
+        Inclui o check-in e os registros de hospedagem, e o início e o fim de visitas e passeios com foto e localização (#570).
         [assunção] `activity_type` igual a `medication` vira `medication`; o resto vira `routine`. Confirmar com a #539.
       security:
         - userJwt: []
       parameters:
-        - { name: id, in: path, required: true, description: Id da contratação (reservation), schema: { type: string, format: uuid } }
+        - { name: id, in: path, required: true, description: ID da hospedagem ou da solicitação de visita ou passeio, schema: { type: string, format: uuid } }
       responses:
         '200':
           description: Linha do tempo (lista vazia quando não há registros)
@@ -3427,7 +3429,7 @@ components:
                  reservation_checked_out, service_started, service_finished, provider_validation_approved,
                  provider_validation_rejected, new_message, penalty_applied,
                  penalty_ended, penalty_reverted, account_reactivated]
-          description: Os tipos sem produtor ainda (reservation_checked_out, service_started e service_finished) entram com a #545 e a #570
+          description: O check-out de hospedagem e as etapas de visita e passeio notificam o Tutor.
         reference:
           type: [object, 'null']
           description: A tela que a notificação abre. null só em notificação antiga de tipo que a #554 não conhecia
@@ -3485,6 +3487,13 @@ components:
               at: { type: string, format: date-time }
               description: { type: [string, 'null'] }
               photoUrl: { type: [string, 'null'], description: URL temporária da foto do registro }
+              location:
+                type: object
+                description: Coordenadas registradas no início ou fim da visita ou passeio
+                required: [latitude, longitude]
+                properties:
+                  latitude: { type: number, minimum: -90, maximum: 90 }
+                  longitude: { type: number, minimum: -180, maximum: 180 }
     ContractPayment:
       type: object
       description: Resultado da tentativa de pagamento (#530). Nunca traz dado do cartão
@@ -3575,7 +3584,8 @@ components:
             type: object
             required: [reservationId, gross, platformFee, net, finishedAt, availableAt, status]
             properties:
-              reservationId: { type: string, format: uuid }
+              reservationId: { type: [string, 'null'], format: uuid }
+              serviceRequestId: { type: string, format: uuid, description: Presente para valores líquidos de visita e passeio }
               gross: { type: number }
               platformFee: { type: [number, 'null'] }
               net: { type: number }
