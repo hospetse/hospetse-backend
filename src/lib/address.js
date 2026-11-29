@@ -2,7 +2,7 @@ const ZIP_CODE = /^\d{5}-?\d{3}$/;
 const STATE = /^[A-Za-z]{2}$/;
 const ADDRESS_FIELDS = ['zipCode', 'street', 'number', 'complement', 'neighborhood', 'city', 'state'];
 
-const isText = (value, max) => typeof value === 'string' && value.trim() !== '' && value.trim().length <= max;
+const isText = (value, max) => typeof value === 'string' && !value.includes('\u0000') && value.trim() !== '' && value.trim().length <= max;
 
 // Regras do endereço estruturado, usadas pelo Tutor e pelo Host. invalid(field, message) acumula os erros de quem chama.
 export function addressProblems(address, invalid) {

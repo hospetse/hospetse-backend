@@ -71,6 +71,7 @@ model Tutor {
   address               Address?        @relation(fields: [addressId], references: [id])
   pets                  Pet[]
   reservations          Reservation[]
+  serviceRequests       ServiceRequest[]
   reviews               Review[]
   favorites             Favorite[]
   paymentMethods        PaymentMethod[]
@@ -228,6 +229,7 @@ model Pet {
   active          Boolean       @default(true)
   tutor           Tutor         @relation(fields: [tutorId], references: [id])
   reservations    Reservation[]
+  serviceRequests ServiceRequest[]
   updatedAt       DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   @@index([tutorId])
@@ -242,6 +244,7 @@ model Service {
   active       Boolean       @default(true)
   provider     Provider      @relation(fields: [providerId], references: [id])
   reservations Reservation[]
+  serviceRequests ServiceRequest[]
   updatedAt    DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   @@index([providerId])
@@ -332,6 +335,32 @@ model Reservation {
   @@index([walkSlotId])
   @@index([status, startDate])
   @@map("reservations")
+}
+
+model ServiceRequest {
+  id                 String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tutorId            String   @map("tutor_id") @db.Uuid
+  petId              String   @map("pet_id") @db.Uuid
+  serviceId          String   @map("service_id") @db.Uuid
+  status             String   @default("requested") @db.VarChar(20)
+  startsAt           DateTime @map("starts_at") @db.Timestamptz(3)
+  endsAt             DateTime @map("ends_at") @db.Timestamptz(3)
+  totalValue         Decimal  @map("total_value") @db.Decimal(10, 2)
+  serviceAddress     Json     @map("service_address")
+  tutorAbsent        Boolean  @default(false) @map("tutor_absent")
+  accessInstructions String?  @map("access_instructions")
+  medications        Json     @default("[]")
+  idempotencyKey     String   @map("idempotency_key") @db.VarChar(100)
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  tutor              Tutor    @relation(fields: [tutorId], references: [id])
+  pet                Pet      @relation(fields: [petId], references: [id])
+  service            Service  @relation(fields: [serviceId], references: [id])
+
+  @@unique([tutorId, idempotencyKey])
+  @@index([serviceId, startsAt])
+  @@index([petId, startsAt])
+  @@map("service_requests")
 }
 
 model PetActivityLog {
