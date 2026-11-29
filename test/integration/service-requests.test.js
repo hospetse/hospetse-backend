@@ -169,6 +169,7 @@ test('rejeita perfil, pet, prestador e dados inválidos sem criar solicitação 
     for (const [fields, field] of [
         [{ serviceId: pending.service.id }, 'serviceId'],
         [{ address: { ...address, neighborhood: 'Outro bairro' } }, 'address'],
+        [{ address: { ...address, street: 'Rua\u0000 de teste' } }, 'address.street'],
         [{ medications: [{ type: 'Comprimido', times: ['10:30'], duration: '1 dia', method: 'Via oral' }] }, 'medications'],
         [{ petId: (await newTutor()).pet.id }, 'petId'],
         [{ endTime: undefined }, 'endTime'],
@@ -176,6 +177,7 @@ test('rejeita perfil, pet, prestador e dados inválidos sem criar solicitação 
     ]) {
         const response = await send(tutor, { ...data, ...fields });
         assert.equal(response.status, 400);
+        assert.equal(response.body.code, 'VALIDATION_ERROR');
         assert.deepEqual(response.body.details.map((detail) => detail.field), [field]);
     }
     const unavailable = await send(tutor, { ...data, startTime: '08:30', endTime: '09:30' });
