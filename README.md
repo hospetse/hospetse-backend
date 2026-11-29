@@ -718,11 +718,22 @@ A transação muda a reserva de `checked_in` para `completed`, grava `checkedOut
 | `409` | `APPROVED_PAYMENT_REQUIRED` | Não há pagamento aprovado pelo valor da reserva |
 | `500` | `INTERNAL_ERROR` | Falha inesperada. Se alguma gravação falhar, a transação inteira é revertida |
 
-`[provisório]` Na #545, Raul Jorge definiu 10% como taxa inicial por decisão arbitrária. Para alterar a taxa das novas solicitações de hospedagem, configure `RESERVATION_PLATFORM_FEE_PERCENT` no ambiente do back-end e reinicie o serviço. O padrão é 10%, e a configuração aceita valores de 0 a 100 com até duas casas decimais e ponto como separador (por exemplo, `12.5`). A taxa em reais é arredondada para centavos, com meio centavo arredondado para cima, e fica gravada na reserva para o cálculo do líquido no check-out.
+Na #545, Raul Jorge definiu 10% como taxa inicial provisória. A PO fixou 15% na #585 (decisão de 01/11, confirmada em 29/11), e esse passou a ser o padrão na #586. Para alterar a taxa das novas solicitações, configure `RESERVATION_PLATFORM_FEE_PERCENT` no ambiente do back-end e reinicie o serviço. Se o ambiente ainda tiver `RESERVATION_PLATFORM_FEE_PERCENT=10`, a variável vence o padrão: troque para `15` ou remova. O padrão é 15%, e a configuração aceita valores de 0 a 100 com até duas casas decimais e ponto como separador (por exemplo, `12.5`). A taxa em reais é arredondada para centavos, com meio centavo arredondado para cima, e fica gravada na reserva para o cálculo do líquido no check-out.
 
 Reservas anteriores sem taxa registrada continuam retornando `409 PLATFORM_FEE_UNAVAILABLE`. O preenchimento retroativo depende de uma decisão sobre essas reservas (#545).
 
 Para executar o teste de integração do check-out, aplique as migrations em um schema PostgreSQL local vazio com prefixo `checkout_545_test_` e configure `CHECK_OUT_TEST_DATABASE_URL` apontando para ele. O teste cria lançamentos imutáveis. Use um schema descartável para cada rodada.
+
+## Saldo e repasse manual (#586)
+
+Regras da PO na #585. Valem para hospedagem, visita e passeio.
+
+- **Saldo:** cada contratação concluída entra com o valor líquido gravado no check-out (`host_net` em `financial_entries`: total menos a taxa registrada na solicitação). O valor fica `pending` por 5 dias úteis depois da finalização (segunda a sexta, sem feriados, o mesmo `addBusinessDays` das denúncias) e depois fica `available`.
+- **Retenção:** se uma denúncia ou ocorrência sobre a contratação foi aberta antes da liberação, o valor fica `held` enquanto ela está aberta ou se ela foi penalizada contra o próprio prestador. Arquivada, ou com penalidade só do Tutor, libera.
+- **Repasse:** o prestador pede o total ou parte do disponível por PIX ou TED (`POST /api/v1/me/provider/payouts`, com `Idempotency-Key`). A taxa de transferência é descontada dele e aparece em `GET /api/v1/me/provider/balance` antes da confirmação. O destino informado fica salvo por forma para o próximo pedido. A TED vai sempre para conta do próprio prestador.
+- **Processamento manual:** o Administrador vê a fila em `GET /api/v1/admin/payouts`, faz a transferência fora do sistema e registra valor, data, forma, identificador e comprovante em `POST /api/v1/admin/payouts/{id}/pay` (multipart, campo `file`). Se houver impeditivo ou falha, registra em `/fail` com o motivo. O valor continua reservado, fora do saldo disponível, até o Administrador tratar o caso e registrar o pagamento em `/pay` (DA-12, RF-FIN-04). Os dois avisam o prestador (`payout_paid` e `payout_failed`) e gravam auditoria.
+
+`[provisório]` A PO não definiu o valor da taxa de transferência. Configure `PAYOUT_FEE_PIX` e `PAYOUT_FEE_TED` em reais, com ponto como separador (por exemplo, `8.50`), e reinicie o serviço. O padrão das duas é `0`. O valor fica gravado em cada solicitação: mudar a variável não altera pedidos já feitos.
 
 ## Decisão do Host: `POST /api/v1/me/host/reservations/{id}/accept` e `/reject`
 

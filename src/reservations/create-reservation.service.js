@@ -77,7 +77,7 @@ export async function createReservationService(user, tutor, data) {
 
     const nights = Math.round((data.endDate - data.startDate) / DAY_MS);
     const totalValue = service.price.mul(nights);
-    const feePercent = process.env.RESERVATION_PLATFORM_FEE_PERCENT ?? '10';
+    const feePercent = process.env.RESERVATION_PLATFORM_FEE_PERCENT ?? '15';
     if (!/^\d{1,3}(?:\.\d{1,2})?$/.test(feePercent) || Number(feePercent) > 100) {
         throw new Error('RESERVATION_PLATFORM_FEE_PERCENT deve ser um percentual entre 0 e 100, com até duas casas decimais');
     }

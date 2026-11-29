@@ -39,6 +39,7 @@ model User {
   tutor              Tutor?
   provider           Provider?
   decidedValidations Provider[]     @relation("ProviderValidationDecidedBy")
+  processedPayouts   PayoutRequest[] @relation("PayoutProcessedBy")
   notifications      Notification[]
   penalties          Penalty[]      @relation("PenalizedUser")
   sentMessages       Message[]
@@ -105,6 +106,8 @@ model Provider {
   validationDecidedAt   DateTime?              @map("validation_decided_at") @db.Timestamptz(3)
   validationDecidedById String?                @map("validation_decided_by") @db.Uuid
   rejectionReason       String?                @map("rejection_reason") @db.VarChar(500)
+  // Último destino do repasse (#586): { method: pix, key } ou { method: ted, bankCode, branch, account, accountType }
+  payoutDestination     Json?                  @map("payout_destination")
   // Restrições aceitas, com os mesmos valores de pets.pet_species/pet_size/pet_breed. Raças vazias = aceita todas
   acceptedSpecies       String[]               @default([]) @map("accepted_species") @db.VarChar(100)
   acceptedSizes         String[]               @default([]) @map("accepted_sizes") @db.VarChar(30)
@@ -127,6 +130,7 @@ model Provider {
   transactions          PaymentTransaction[]
   faqs                  ProviderFaq[]
   conversations         Conversation[]
+  payoutRequests        PayoutRequest[]
   updatedAt             DateTime               @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   @@index([providerType])
@@ -660,4 +664,41 @@ model AuditLog {
   @@index([entityType, entityId, createdAt])
   @@index([actorId])
   @@map("audit_logs")
+}
+
+// Solicitação de repasse (#586, decisões da #585): o prestador pede do saldo disponível, o Administrador transfere por
+// PIX ou TED fora do sistema e registra. Todo pedido conta como já sacado: com falha, o valor fica reservado até o
+// Administrador tratar o caso e registrar o pagamento (DA-12, RF-FIN-04)
+model PayoutRequest {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  providerId     String    @map("provider_id") @db.Uuid
+  // Valor pedido, taxa de transferência informada antes da confirmação e o que o prestador recebe
+  amount         Decimal   @db.Decimal(10, 2)
+  fee            Decimal   @db.Decimal(10, 2)
+  netAmount      Decimal   @map("net_amount") @db.Decimal(10, 2)
+  // pix ou ted
+  method         String    @db.VarChar(10)
+  // Cópia do destino no momento do pedido: mudar o cadastro depois não muda para onde este repasse vai
+  destination    Json
+  // requested, paid ou failed
+  status         String    @default("requested") @db.VarChar(20)
+  idempotencyKey String    @map("idempotency_key") @db.VarChar(100)
+  requestedAt    DateTime  @default(now()) @map("requested_at") @db.Timestamptz(3)
+  processedById  String?   @map("processed_by") @db.Uuid
+  processedAt    DateTime? @map("processed_at") @db.Timestamptz(3)
+  // Registro do Administrador: valor, data, forma, identificador da transação e chave do comprovante no bucket
+  paidAmount     Decimal?  @map("paid_amount") @db.Decimal(10, 2)
+  paidAt         DateTime? @map("paid_at") @db.Timestamptz(3)
+  paidMethod     String?   @map("paid_method") @db.VarChar(10)
+  transferId     String?   @map("transfer_id") @db.VarChar(100)
+  receiptKey     String?   @map("receipt_key") @db.VarChar(255)
+  failureReason  String?   @map("failure_reason") @db.VarChar(500)
+  provider       Provider  @relation(fields: [providerId], references: [id], onDelete: Restrict)
+  processedBy    User?     @relation("PayoutProcessedBy", fields: [processedById], references: [id], onDelete: Restrict)
+
+  @@unique([providerId, idempotencyKey])
+  @@index([providerId, requestedAt])
+  @@index([status, requestedAt])
+  @@index([processedById])
+  @@map("payout_requests")
 }

@@ -93,7 +93,8 @@ test('check-out usa a taxa da solicitação, conclui uma vez e reverte falha de 
         where: { id },
         data: { status: 'accepted', transactions: { create: { type: 'payment', status: 'approved', value: totalValue } } },
     });
-    assert.equal(row.platformFeeAmount.toFixed(2), '12.35');
+    // Sem a variável, vale a taxa padrão de 15% da PO (#585): 123,45 × 15% = 18,52
+    assert.equal(row.platformFeeAmount.toFixed(2), '18.52');
     const checkIn = await fetch(base + `/api/v1/reservations/${id}/check-in`, { method: 'PATCH', headers: owner.headers });
     assert.equal(checkIn.status, 200);
     assert.equal((await list()).items[0].tutor.phone, tutor.phone);
@@ -106,7 +107,7 @@ test('check-out usa a taxa da solicitação, conclui uma vez e reverte falha de 
     assert.equal((await list()).items.length, 0);
     const ledger = await entries(row.id);
     assert.equal(ledger.length, 1);
-    assert.equal(ledger[0].amount.toFixed(2), '111.10');
+    assert.equal(ledger[0].amount.toFixed(2), '104.93');
     assert.equal(await notices(), 1);
 
     for (const [fee, paid, code] of [[null, true, 'PLATFORM_FEE_UNAVAILABLE'], [0, false, 'APPROVED_PAYMENT_REQUIRED']]) {

@@ -462,6 +462,116 @@ paths:
         '500': { $ref: '#/components/responses/InternalError' }
 
   # Consulta de usuários: JWT do usuário → papel Administrador → controller.
+  /api/v1/admin/payouts:
+    get:
+      tags: [Administração]
+      operationId: listAdminPayouts
+      summary: Fila de repasses manuais (#586)
+      description: |
+        Solicitações de repasse dos prestadores, da mais antiga para a mais nova. Sem `status`, mostra as que esperam a
+        transferência (`requested`). O Administrador faz o PIX ou a TED fora do sistema e registra em `/pay`, ou informa a
+        falha em `/fail`. O comprovante sai por link temporário.
+      security:
+        - userJwt: []
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [requested, paid, failed], default: requested } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
+      responses:
+        '200':
+          description: Uma página da fila
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, page, pageSize, total]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      allOf:
+                        - $ref: '#/components/schemas/Payout'
+                        - type: object
+                          required: [provider]
+                          properties:
+                            provider: { type: object, required: [id, name], properties: { id: { type: string, format: uuid }, name: { type: string } } }
+                  page: { type: integer }
+                  pageSize: { type: integer }
+                  total: { type: integer }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/TokenInvalid' }
+        '403': { $ref: '#/components/responses/NotAdmin' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /api/v1/admin/payouts/{id}/pay:
+    post:
+      tags: [Administração]
+      operationId: payAdminPayout
+      summary: Registra a transferência manual do repasse (#586)
+      description: |
+        Uma vez por solicitação, a partir de `requested` ou de `failed` (o Administrador tratou a falha e transferiu de novo).
+        `paidAmount` precisa ser o valor líquido da solicitação (`netAmount`). O comprovante
+        (PDF, JPEG ou PNG, até 10 MB) vai para o bucket privado. Estado, auditoria e notificação `payout_paid` ao
+        prestador são gravados juntos; se o banco recusar, o arquivo é apagado.
+      security:
+        - userJwt: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [paidAmount, paidAt, paidMethod, transferId, file]
+              properties:
+                paidAmount: { type: string, example: '91.50', description: 'Reais, com até dois centavos' }
+                paidAt: { type: string, format: date-time, description: 'Data e hora da transferência, com fuso; não pode ser futura' }
+                paidMethod: { type: string, enum: [pix, ted] }
+                transferId: { type: string, maxLength: 100, description: Identificador da transação no banco (E2E do PIX ou número da TED) }
+                file: { type: string, format: binary, description: Comprovante }
+      responses:
+        '200': { description: Repasse pago, content: { application/json: { schema: { $ref: '#/components/schemas/Payout' } } } }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/TokenInvalid' }
+        '403': { $ref: '#/components/responses/NotAdmin' }
+        '404':
+          description: Solicitação inexistente ou id fora do formato
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' }, example: { code: NOT_FOUND, message: Solicitação de repasse não encontrada } } }
+        '409':
+          description: Solicitação já paga (PAYOUT_ALREADY_PROCESSED)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/StorageUnavailable' }
+
+  /api/v1/admin/payouts/{id}/fail:
+    post:
+      tags: [Administração]
+      operationId: failAdminPayout
+      summary: Registra impeditivo ou falha da transferência (#586)
+      description: |
+        Uma vez por solicitação, a partir de `requested`. O prestador recebe a notificação `payout_failed` (DA-12). O valor
+        continua reservado, fora do saldo disponível, até o Administrador tratar o caso e registrar o pagamento em `/pay`.
+        O motivo fica na solicitação e na auditoria.
+      security:
+        - userJwt: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason], additionalProperties: false, properties: { reason: { type: string, maxLength: 500 } } }
+            example: { reason: Chave PIX não encontrada }
+      responses:
+        '200': { description: Falha registrada, content: { application/json: { schema: { $ref: '#/components/schemas/Payout' } } } }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/TokenInvalid' }
+        '403': { $ref: '#/components/responses/NotAdmin' }
+        '404': { description: Solicitação inexistente ou id fora do formato, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '409': { description: Solicitação já processada (PAYOUT_ALREADY_PROCESSED), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '500': { $ref: '#/components/responses/InternalError' }
+
   /api/v1/admin/occurrences:
     get:
       tags: [Administração]
@@ -1383,6 +1493,92 @@ paths:
         '404': { description: Cadastro inexistente ou usuário não encontrado }
         '409': { description: '`PROVIDER_ALREADY_SUBMITTED` ou `FILE_LIMIT_REACHED`' }
         '503': { $ref: '#/components/responses/StorageUnavailable' }
+
+  /api/v1/me/provider/balance:
+    get:
+      tags: [Provider]
+      operationId: getProviderBalance
+      summary: Saldo do prestador (#586)
+      description: |
+        Hospedagem, visita e passeio. Cada contratação concluída entra com o valor líquido gravado na finalização
+        (bruto menos a taxa da plataforma registrada na solicitação) e fica:
+        - `pending` até 5 dias úteis depois da finalização (segunda a sexta, sem feriados);
+        - `held` se uma denúncia ou ocorrência sobre a contratação, aberta antes da liberação, está aberta ou foi
+          penalizada contra o próprio prestador;
+        - `available` depois disso.
+
+        `available` é o liberado menos o já pedido (`requested`, `paid` ou `failed`). `transferFees` é a taxa descontada do
+        prestador em cada forma, mostrada antes da confirmação. `destinations` é o último destino usado em cada forma.
+        Não recebe parâmetros de consulta.
+      security:
+        - userJwt: []
+      responses:
+        '200': { description: Saldo, content: { application/json: { schema: { $ref: '#/components/schemas/ProviderBalance' } } } }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/TokenInvalid' }
+        '403': { description: Usuário sem cadastro de prestador enviado (PROVIDER_REQUIRED), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /api/v1/me/provider/payouts:
+    post:
+      tags: [Provider]
+      operationId: requestProviderPayout
+      summary: Solicita o repasse do saldo disponível (#586)
+      description: |
+        Total ou parcial, por PIX ou TED. A taxa de transferência é descontada do valor (`netAmount = amount - fee`). Sem
+        `destination`, usa o último destino da forma escolhida; com `destination`, ele vira o cadastrado. A conta da TED é
+        sempre do próprio prestador. A resposta é o comprovante da solicitação, que entra na fila do Administrador.
+        Reenviar com a mesma `Idempotency-Key` devolve a mesma solicitação (`200`).
+      security:
+        - userJwt: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, pattern: '^[\w-]{1,100}$' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PayoutInput' }
+            example: { amount: 200, method: pix, destination: { key: host@exemplo.com } }
+      responses:
+        '201': { description: Solicitação criada, content: { application/json: { schema: { $ref: '#/components/schemas/Payout' } } } }
+        '200': { description: Reenvio com a mesma Idempotency-Key, content: { application/json: { schema: { $ref: '#/components/schemas/Payout' } } } }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/TokenInvalid' }
+        '403': { description: Usuário sem cadastro de prestador enviado (PROVIDER_REQUIRED), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '409':
+          description: Valor acima do disponível (INSUFFICIENT_BALANCE) ou chave já usada em outro pedido (IDEMPOTENCY_KEY_REUSED)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '500': { $ref: '#/components/responses/InternalError' }
+    get:
+      tags: [Provider]
+      operationId: listProviderPayouts
+      summary: Solicitações de repasse do próprio prestador (#586)
+      description: Da mais recente para a mais antiga. As pagas trazem o link temporário do comprovante.
+      security:
+        - userJwt: []
+      parameters:
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
+      responses:
+        '200':
+          description: Uma página
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, page, pageSize, total]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Payout' } }
+                  page: { type: integer }
+                  pageSize: { type: integer }
+                  total: { type: integer }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/TokenInvalid' }
+        '403': { description: Usuário sem cadastro de prestador enviado (PROVIDER_REQUIRED), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '500': { $ref: '#/components/responses/InternalError' }
 
   /api/v1/me/provider/availability:
     get:
@@ -3020,6 +3216,76 @@ components:
         failureCode: { type: [string, 'null'], description: 'Motivo da recusa devolvido pelo gateway (ex.: `card_declined`)' }
         createdAt: { type: string, format: date-time }
 
+    PayoutDestination:
+      description: PIX (`key`) ou conta do próprio prestador para TED
+      oneOf:
+        - { type: object, required: [key], additionalProperties: false, properties: { key: { type: string, maxLength: 77 } } }
+        - type: object
+          required: [bankCode, branch, account, accountType]
+          additionalProperties: false
+          properties:
+            bankCode: { type: string, pattern: '^\d{3}$' }
+            branch: { type: string, pattern: '^\d{1,5}$', description: Agência sem o dígito }
+            account: { type: string, pattern: '^\d{1,13}-[\dX]$', example: 12345-6 }
+            accountType: { type: string, enum: [checking, savings] }
+    PayoutInput:
+      type: object
+      required: [amount, method]
+      additionalProperties: false
+      properties:
+        amount: { type: number, exclusiveMinimum: 0, multipleOf: 0.01, description: 'Reais, até o saldo disponível' }
+        method: { type: string, enum: [pix, ted] }
+        destination: { $ref: '#/components/schemas/PayoutDestination' }
+    Payout:
+      type: object
+      required: [id, amount, fee, netAmount, method, destination, status, requestedAt, processedAt, paid, failureReason]
+      properties:
+        id: { type: string, format: uuid }
+        amount: { type: number, description: 'Valor pedido, que sai do saldo' }
+        fee: { type: number, description: Taxa de transferência }
+        netAmount: { type: number, description: O que o prestador recebe }
+        method: { type: string, enum: [pix, ted] }
+        destination: { $ref: '#/components/schemas/PayoutDestination' }
+        status: { type: string, enum: [requested, paid, failed] }
+        requestedAt: { type: string, format: date-time }
+        processedAt: { type: [string, 'null'], format: date-time }
+        paid:
+          type: [object, 'null']
+          required: [amount, paidAt, method, transferId, receiptUrl]
+          properties:
+            amount: { type: number }
+            paidAt: { type: string, format: date-time }
+            method: { type: string, enum: [pix, ted] }
+            transferId: { type: string }
+            receiptUrl: { type: string, format: uri, description: Link temporário do comprovante }
+        failureReason: { type: [string, 'null'] }
+    ProviderBalance:
+      type: object
+      required: [available, pending, held, withdrawn, transferFees, destinations, items]
+      properties:
+        available: { type: number, description: Pode ser pedido agora }
+        pending: { type: number, description: Ainda nos 5 dias úteis de carência }
+        held: { type: number, description: Retido por denúncia ou ocorrência }
+        withdrawn: { type: number, description: 'Já pedido: solicitado, pago ou com falha em tratamento' }
+        transferFees: { type: object, required: [pix, ted], properties: { pix: { type: number }, ted: { type: number } } }
+        destinations:
+          type: object
+          properties:
+            pix: { $ref: '#/components/schemas/PayoutDestination' }
+            ted: { $ref: '#/components/schemas/PayoutDestination' }
+        items:
+          type: array
+          items:
+            type: object
+            required: [reservationId, gross, platformFee, net, finishedAt, availableAt, status]
+            properties:
+              reservationId: { type: string, format: uuid }
+              gross: { type: number }
+              platformFee: { type: [number, 'null'] }
+              net: { type: number }
+              finishedAt: { type: string, format: date-time }
+              availableAt: { type: string, format: date-time }
+              status: { type: string, enum: [pending, held, available] }
   parameters:
     ReservationId:
       name: id

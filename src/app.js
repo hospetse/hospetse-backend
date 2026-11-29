@@ -38,6 +38,7 @@ import { listMyNotificationsController } from './notifications/notification.cont
 import { createReportController } from './reports/report.controller.js';
 import { decideOccurrenceController, listOccurrencesController } from './admin/occurrences.controller.js';
 import { reactivateUserController, revertPenaltyController } from './admin/penalties.controller.js';
+import { failPayoutController, getBalanceController, listMyPayoutsController, listPayoutsController, payPayoutController, requestPayoutController } from './payouts/payout.controller.js';
 
 // Tempo máximo que /health/ready espera pela verificação do banco.
 export const READY_TIMEOUT_MS = 2000;
@@ -121,6 +122,10 @@ app.post('/api/v1/admin/occurrences/:id/decision', express.json(), decideOccurre
 // Reversão de penalidade e reativação de conta inativa (HSP-PBI-023-TSK-06 #415). Ordem: JWT do usuário → papel Administrador → JSON → controller.
 app.post('/api/v1/admin/penalties/:id/revert', express.json(), revertPenaltyController);
 app.post('/api/v1/admin/users/:id/reactivate', express.json(), reactivateUserController);
+// Fila de repasses e registro da transferência manual (HSP-PBI-074-TSK-02 #586). O comprovante vem com 4 campos de texto.
+app.get('/api/v1/admin/payouts', listPayoutsController);
+app.post('/api/v1/admin/payouts/:id/pay', uploadFile('document', 4), payPayoutController);
+app.post('/api/v1/admin/payouts/:id/fail', express.json(), failPayoutController);
 
 // Provisionamento do USER pelo Auth Server (TSK-01 #259). Ordem: token de serviço → leitura do JSON → controller.
 app.put('/api/v1/internal/users/:authUserId', express.json(), provisionUserController);
@@ -187,6 +192,10 @@ app.post('/api/v1/me/provider/documents', uploadFile('document'), addCareDocumen
 app.post('/api/v1/me/provider/photos', uploadFile('photo'), addCarePhotoController);
 app.get('/api/v1/me/provider/documents/:id', careDocumentLinkController);
 app.get('/api/v1/me/provider/availability', getCareAvailabilityController);
+// Saldo e solicitação de repasse do prestador (#586): hospedagem, visita e passeio
+app.get('/api/v1/me/provider/balance', getBalanceController);
+app.post('/api/v1/me/provider/payouts', express.json(), requestPayoutController);
+app.get('/api/v1/me/provider/payouts', listMyPayoutsController);
 app.put('/api/v1/me/provider/availability', express.json(), saveCareAvailabilityController);
 
 app.put('/api/v1/me/host', express.json(), saveHostDraftController);

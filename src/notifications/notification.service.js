@@ -24,10 +24,13 @@ export const NOTIFICATION_TYPES = [
     'penalty_ended',
     'penalty_reverted',
     'account_reactivated',
+    // Repasse registrado como pago ou com falha pelo Administrador (#586)
+    'payout_paid',
+    'payout_failed',
 ];
 
 // A tela que a notificação abre no App (#555)
-export const REFERENCE_TYPES = ['contract', 'conversation', 'provider_validation', 'penalty', 'account'];
+export const REFERENCE_TYPES = ['contract', 'conversation', 'provider_validation', 'penalty', 'account', 'payout'];
 
 // Uma notificação por destinatário. eventKey identifica o evento (ex.: reservation_rejected:<reservationId>): reprocessar
 // o mesmo evento bate no UNIQUE (user_id, event_key) e o skipDuplicates (ON CONFLICT DO NOTHING) ignora sem abortar a transação.
