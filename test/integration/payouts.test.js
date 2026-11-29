@@ -1,0 +1,249 @@
+// Saldo e repasse manual (HSP-PBI-074-TSK-02 #586) contra o PostgreSQL real, com o FakeStorage. Exige DATABASE_URL.
+// Cria USERs it-pay-*, Hosts, contratações concluídas, lançamentos host_net e solicitações de repasse. Os lançamentos e a
+// auditoria são só de inserção, e o banco não deixa apagar o que tem lançamento: os dados deste arquivo ficam no banco.
+// Rode num banco descartável (gotcha do .env apontando para produção).
+import { test, after } from 'node:test';
+import assert from 'node:assert';
+import { once } from 'node:events';
+import { randomUUID } from 'node:crypto';
+import axios from 'axios';
+import { exportSPKI, generateKeyPair, SignJWT } from 'jose';
+import { prisma } from '../../src/lib/prisma.js';
+import { FakeStorage } from '../../src/lib/fake-storage.js';
+import { useStorage } from '../../src/lib/storage.js';
+
+try {
+    process.loadEnvFile();
+} catch {
+    // sem .env: a verificação abaixo falha com mensagem clara
+}
+if (!process.env.DATABASE_URL) {
+    throw new Error('DATABASE_URL ausente: configure o .env para rodar os testes de integração');
+}
+
+const { publicKey, privateKey } = await generateKeyPair('RS256');
+process.env.JWT_PUBLIC_KEY = await exportSPKI(publicKey);
+process.env.PAYOUT_FEE_PIX = '0';
+process.env.PAYOUT_FEE_TED = '8.50';
+const storage = new FakeStorage();
+useStorage(storage);
+
+const { default: app } = await import('../../src/app.js');
+const server = app.listen(0);
+await once(server, 'listening');
+const base = `http://localhost:${server.address().port}`;
+const http = axios.create({ baseURL: base, validateStatus: () => true });
+
+after(async () => {
+    server.close();
+    await prisma.$disconnect();
+});
+
+async function createUser(data = {}) {
+    const authUserId = randomUUID();
+    return prisma.user.create({ data: { authUserId, email: `it-pay-${authUserId}@exemplo.com`, name: 'Teste Repasse', status: 'active', ...data } });
+}
+
+async function auth(user) {
+    const token = await new SignJWT({}).setProtectedHeader({ alg: 'RS256' }).setSubject(user.authUserId)
+        .setIssuer('hospetse-auth-service').setAudience('hospetse-backend').setExpirationTime('5m').sign(privateKey);
+    return { Authorization: `Bearer ${token}` };
+}
+
+const admin = await createUser({ accountType: 'admin', name: 'Admin' });
+const adminHeaders = await auth(admin);
+const tutorUser = await createUser();
+const tutor = await prisma.tutor.create({ data: { userId: tutorUser.id, name: 'Carla' } });
+const pet = await prisma.pet.create({ data: { tutorId: tutor.id, petName: 'Rex', petSpecies: 'dog' } });
+const DAY = 86400000;
+
+async function newHost() {
+    const user = await createUser({ name: 'Host' });
+    const provider = await prisma.provider.create({
+        data: { userId: user.id, providerType: 'hotel', name: 'Hotelzinho Repasse', validationStatus: 'approved', services: { create: [{ name: 'Diária', price: 100 }] } },
+        include: { services: true },
+    });
+    return { user, provider, headers: await auth(user) };
+}
+
+// Contratação concluída de R$ 300 com taxa de R$ 45 (15%): o check-out gravou R$ 255 líquidos em finishedAt
+async function completed(host, finishedAt, total = 300, fee = 45) {
+    const reservation = await prisma.reservation.create({
+        data: {
+            petId: pet.id, tutorId: tutor.id, serviceId: host.provider.services[0].id, status: 'completed', totalValue: total, platformFeeAmount: fee,
+            startDate: new Date(finishedAt.getTime() - 3 * DAY), endDate: finishedAt, checkedOutAt: finishedAt,
+        },
+    });
+    const payment = await prisma.paymentTransaction.create({ data: { reservationId: reservation.id, type: 'payment', status: 'approved', value: total } });
+    await prisma.financialEntry.create({
+        data: { transactionId: payment.id, reservationId: reservation.id, tutorId: tutor.id, providerId: host.provider.id, type: 'host_net', amount: total - fee, status: 'approved', createdAt: finishedAt },
+    });
+    return reservation;
+}
+
+const balance = async (host) => http.get('/api/v1/me/provider/balance', { headers: host.headers });
+const request = (host, body, key = randomUUID()) => http.post('/api/v1/me/provider/payouts', body, { headers: { ...host.headers, 'Idempotency-Key': key } });
+const pdf = Buffer.from('%PDF-1.4 comprovante de teste');
+function pay(id, fields, file = pdf, headers = adminHeaders) {
+    const form = new FormData();
+    for (const [name, value] of Object.entries(fields)) form.append(name, value);
+    if (file) form.append('file', new Blob([file]), 'comprovante.pdf');
+    return fetch(`${base}/api/v1/admin/payouts/${id}/pay`, { method: 'POST', headers, body: form });
+}
+const fail = (id, body, headers = adminHeaders) => http.post(`/api/v1/admin/payouts/${id}/fail`, body, { headers });
+const pix = { key: 'host@exemplo.com' };
+const ted = { bankCode: '001', branch: '1234', account: '12345-6', accountType: 'checking' };
+
+test('saldo: liberado depois de 5 dias úteis, pendente antes, retido com ocorrência aberta; bruto, taxa e líquido por contratação', async () => {
+    const host = await newHost();
+    const released = await completed(host, new Date(Date.now() - 10 * DAY));
+    const recent = await completed(host, new Date());
+    const reported = await completed(host, new Date(Date.now() - 10 * DAY), 200, 30);
+    await prisma.occurrence.create({ data: { origin: 'incident', targetUserId: tutorUser.id, reservationId: reported.id, createdAt: new Date(Date.now() - 9 * DAY) } });
+
+    const res = await balance(host);
+    assert.strictEqual(res.status, 200);
+    assert.deepStrictEqual([res.data.available, res.data.pending, res.data.held, res.data.withdrawn], [255, 255, 170, 0]);
+    assert.deepStrictEqual(res.data.transferFees, { pix: 0, ted: 8.5 });
+    assert.deepStrictEqual(res.data.destinations, {});
+    const byId = Object.fromEntries(res.data.items.map((item) => [item.reservationId, item]));
+    assert.deepStrictEqual([byId[released.id].status, byId[recent.id].status, byId[reported.id].status], ['available', 'pending', 'held']);
+    assert.deepStrictEqual([byId[released.id].gross, byId[released.id].platformFee, byId[released.id].net], [300, 45, 255]);
+    assert.ok(new Date(byId[recent.id].availableAt) > new Date());
+
+    // Arquivada sem ressalva: o valor entra no saldo
+    await prisma.occurrence.updateMany({ where: { reservationId: reported.id }, data: { status: 'archived', archiveReason: 'Improcedente', decidedById: admin.id, decidedAt: new Date() } });
+    assert.strictEqual((await balance(host)).data.available, 425);
+});
+
+test('solicitação: parcial por PIX, comprovante na resposta, destino salvo e saldo descontado; reenvio não duplica', async () => {
+    const host = await newHost();
+    await completed(host, new Date(Date.now() - 10 * DAY));
+    const key = randomUUID();
+    const res = await request(host, { amount: 200, method: 'pix', destination: pix }, key);
+    assert.strictEqual(res.status, 201);
+    assert.deepStrictEqual({ ...res.data, id: undefined, requestedAt: undefined }, {
+        id: undefined, amount: 200, fee: 0, netAmount: 200, method: 'pix', destination: pix, status: 'requested',
+        requestedAt: undefined, processedAt: null, paid: null, failureReason: null,
+    });
+    const after = await balance(host);
+    assert.deepStrictEqual([after.data.available, after.data.withdrawn, after.data.destinations], [55, 200, { pix }]);
+
+    const replay = await request(host, { amount: 200, method: 'pix', destination: pix }, key);
+    assert.deepStrictEqual([replay.status, replay.data.id], [200, res.data.id]);
+    // Sem destino: usa o PIX cadastrado, e a mesma chave com o destino implícito ainda é o mesmo pedido
+    assert.strictEqual((await request(host, { amount: 200, method: 'pix' }, key)).status, 200);
+    assert.strictEqual((await request(host, { amount: 150, method: 'pix' }, key)).data.code, 'IDEMPOTENCY_KEY_REUSED');
+    assert.strictEqual(await prisma.payoutRequest.count({ where: { providerId: host.provider.id } }), 1);
+
+    const tooMuch = await request(host, { amount: 55.01, method: 'pix' });
+    assert.deepStrictEqual([tooMuch.status, tooMuch.data.code], [409, 'INSUFFICIENT_BALANCE']);
+    assert.strictEqual((await request(host, { amount: 55, method: 'pix' })).status, 201, 'o total do disponível pode ser pedido');
+});
+
+test('TED: taxa descontada do prestador; sem conta cadastrada ou valor até a taxa, 400 com todos os erros', async () => {
+    const host = await newHost();
+    await completed(host, new Date(Date.now() - 10 * DAY));
+    const missing = await request(host, { amount: 8.5, method: 'ted' });
+    assert.strictEqual(missing.status, 400);
+    assert.deepStrictEqual(missing.data.details.map((detail) => detail.field), ['destination', 'amount']);
+
+    const res = await request(host, { amount: 100, method: 'ted', destination: ted });
+    assert.deepStrictEqual([res.status, res.data.fee, res.data.netAmount], [201, 8.5, 91.5]);
+    assert.deepStrictEqual((await balance(host)).data.destinations, { ted });
+    assert.strictEqual((await balance(host)).data.available, 155, 'o saldo cai pelo valor pedido, com a taxa');
+});
+
+test('só prestador com cadastro enviado pede e consulta; o Tutor e o Administrador recebem 403', async () => {
+    const tutorHeaders = await auth(tutorUser);
+    for (const headers of [tutorHeaders, adminHeaders]) {
+        assert.strictEqual((await http.get('/api/v1/me/provider/balance', { headers })).status, 403);
+        assert.strictEqual((await http.post('/api/v1/me/provider/payouts', {}, { headers })).data.code, 'PROVIDER_REQUIRED');
+        assert.strictEqual((await http.get('/api/v1/me/provider/payouts', { headers })).status, 403);
+    }
+    assert.strictEqual((await http.get('/api/v1/me/provider/balance')).status, 401);
+    const host = await newHost();
+    assert.strictEqual((await http.get('/api/v1/me/provider/balance', { headers: host.headers, params: { x: 1 } })).status, 400);
+});
+
+test('pedidos ao mesmo tempo não passam do saldo', async () => {
+    const host = await newHost();
+    await completed(host, new Date(Date.now() - 10 * DAY));
+    // R$ 255 disponíveis e 10 pedidos de R$ 50 ao mesmo tempo: só 5 cabem
+    const results = await Promise.all(Array.from({ length: 10 }, () => request(host, { amount: 50, method: 'pix', destination: pix })));
+    const statuses = results.map((res) => res.status);
+    assert.deepStrictEqual([statuses.filter((status) => status === 201).length, statuses.filter((status) => status === 409).length], [5, 5]);
+    assert.strictEqual((await balance(host)).data.available, 5);
+});
+
+test('Administrador: fila, registro do pagamento com comprovante, uma vez só; prestador é avisado e vê o comprovante', async () => {
+    const host = await newHost();
+    await completed(host, new Date(Date.now() - 10 * DAY));
+    const { data: payout } = await request(host, { amount: 100, method: 'ted', destination: ted });
+
+    const queue = await http.get('/api/v1/admin/payouts', { headers: adminHeaders, params: { pageSize: 50 } });
+    assert.strictEqual(queue.status, 200);
+    const item = queue.data.items.find((entry) => entry.id === payout.id);
+    assert.deepStrictEqual([item.status, item.netAmount, item.destination, item.provider], ['requested', 91.5, ted, { id: host.provider.id, name: 'Hotelzinho Repasse' }]);
+    assert.strictEqual((await http.get('/api/v1/admin/payouts', { headers: host.headers })).status, 403);
+
+    const fields = { paidAmount: '91.50', paidAt: new Date(Date.now() - 60000).toISOString(), paidMethod: 'ted', transferId: 'TED-0001' };
+    const wrong = await pay(payout.id, { ...fields, paidAmount: '100' });
+    assert.strictEqual(wrong.status, 400);
+    assert.deepStrictEqual((await wrong.json()).details.map((detail) => detail.field), ['paidAmount']);
+    const noFile = await pay(payout.id, fields, null);
+    assert.deepStrictEqual((await noFile.json()).details.map((detail) => detail.field), ['file']);
+    assert.strictEqual((await pay(payout.id, fields, Buffer.from('texto'))).status, 400);
+    assert.strictEqual(storage.objects.size, 0, 'nada foi para o bucket antes de validar');
+
+    const paid = await pay(payout.id, fields);
+    assert.strictEqual(paid.status, 200);
+    const body = await paid.json();
+    assert.strictEqual(body.status, 'paid');
+    assert.deepStrictEqual({ ...body.paid, receiptUrl: undefined }, { amount: 91.5, paidAt: fields.paidAt, method: 'ted', transferId: 'TED-0001', receiptUrl: undefined });
+    assert.match(body.paid.receiptUrl, /^https:\/\/fake-storage\.test\/payouts\//);
+    assert.strictEqual((await pay(payout.id, fields)).status, 409);
+    assert.strictEqual(storage.objects.size, 1, 'a segunda tentativa não deixa arquivo órfão');
+
+    assert.strictEqual(await prisma.notification.count({ where: { userId: host.user.id, type: 'payout_paid', referenceId: payout.id } }), 1);
+    assert.strictEqual(await prisma.auditLog.count({ where: { actorId: admin.id, action: 'payout.paid', entityId: payout.id } }), 1);
+    const mine = await http.get('/api/v1/me/provider/payouts', { headers: host.headers });
+    assert.deepStrictEqual([mine.data.total, mine.data.items[0].status, mine.data.items[0].paid.receiptUrl], [1, 'paid', body.paid.receiptUrl]);
+    assert.strictEqual((await balance(host)).data.available, 155, 'pago continua fora do saldo');
+});
+
+test('falha na transferência: o prestador é avisado com o motivo e o valor fica reservado até o Administrador pagar', async () => {
+    const host = await newHost();
+    await completed(host, new Date(Date.now() - 10 * DAY));
+    const { data: payout } = await request(host, { amount: 255, method: 'pix', destination: pix });
+    assert.strictEqual((await balance(host)).data.available, 0);
+
+    assert.deepStrictEqual((await fail(payout.id, { reason: ' ' })).data.details.map((detail) => detail.field), ['reason']);
+    const res = await fail(payout.id, { reason: 'Chave PIX não encontrada' });
+    assert.deepStrictEqual([res.status, res.data.status, res.data.failureReason], [200, 'failed', 'Chave PIX não encontrada']);
+    assert.strictEqual((await fail(payout.id, { reason: 'De novo' })).status, 409, 'a falha é registrada uma vez só');
+    assert.strictEqual(await prisma.notification.count({ where: { userId: host.user.id, type: 'payout_failed' } }), 1);
+
+    // Com falha não volta ao disponível (US-HPET12F-03, RF-FIN-04): um novo pedido do mesmo valor é recusado
+    const balanceAfter = await balance(host);
+    assert.deepStrictEqual([balanceAfter.data.available, balanceAfter.data.withdrawn], [0, 255]);
+    assert.strictEqual((await request(host, { amount: 1, method: 'pix' })).data.code, 'INSUFFICIENT_BALANCE');
+
+    // O Administrador trata o caso (DA-12): transfere de novo e registra o pagamento do mesmo pedido
+    const queue = await http.get('/api/v1/admin/payouts', { headers: adminHeaders, params: { status: 'failed', pageSize: 50 } });
+    assert.ok(queue.data.items.some((item) => item.id === payout.id), 'a fila mostra os pedidos com falha');
+    const paid = await pay(payout.id, { paidAmount: '255', paidAt: new Date(Date.now() - 1000).toISOString(), paidMethod: 'pix', transferId: 'E2' });
+    assert.strictEqual(paid.status, 200);
+    const body = await paid.json();
+    assert.deepStrictEqual([body.status, body.failureReason], ['paid', 'Chave PIX não encontrada'], 'o motivo da falha fica no histórico');
+    assert.strictEqual((await fail(payout.id, { reason: 'Depois de pago' })).status, 409);
+    assert.strictEqual(await prisma.notification.count({ where: { userId: host.user.id, type: 'payout_paid' } }), 1);
+    assert.strictEqual((await balance(host)).data.available, 0);
+});
+
+test('solicitação inexistente ou id inválido: 404 no registro e na falha', async () => {
+    for (const id of [randomUUID(), 'nao-e-uuid']) {
+        assert.strictEqual((await fail(id, { reason: 'x' })).status, 404, id);
+        assert.strictEqual((await pay(id, { paidAmount: '1', paidAt: new Date().toISOString(), paidMethod: 'pix', transferId: 'x' })).status, 404, id);
+    }
+});
