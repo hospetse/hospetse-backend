@@ -22,7 +22,7 @@ export function parseActivityBody(body) {
     const invalid = (field, message) => details.push({ field, message });
     if (body === null || typeof body !== 'object' || Array.isArray(body)) {
         invalid('body', 'objeto JSON obrigatório');
-        return { details, items: [], medication: null };
+        return { details, items: [], medicationSent: false };
     }
 
     const { medication, ...texts } = body;
