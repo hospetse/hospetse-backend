@@ -3,8 +3,8 @@ import { prisma } from '../lib/prisma.js';
 // Notificações dos eventos da jornada (HSP-PBI-064-TSK-01 #554). O produtor chama o notify dentro da transação do próprio
 // evento: o evento e a notificação existem juntos ou nenhum. Quem lê é a lista do usuário (#555); push fica fora da Sprint 8.
 
-// Tipos gravados em notifications.type. Os sem produtor ainda esperam a task dele: reservation_checked_out (#545),
-// service_started e service_finished (visita e passeio, #570). Visita e passeio solicitados ou decididos (#564, #567)
+// Tipos gravados em notifications.type. Os sem produtor ainda esperam a task dele: service_started e service_finished
+// (visita e passeio, #570). Visita e passeio solicitados ou decididos (#564, #567)
 // reusam reservation_requested, reservation_accepted e reservation_rejected.
 export const NOTIFICATION_TYPES = [
     'reservation_requested',
