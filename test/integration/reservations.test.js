@@ -209,6 +209,24 @@ test('payload inválido: 400 com todos os campos e nada gravado', async () => {
     assert.strictEqual(await prisma.reservation.count({ where: { tutorId: tutor.id } }), 0);
 });
 
+test('medications no limite: 1000 caracteres gravam aparados; vazio ou só espaços vira null; 1001 ou outro tipo, 400 (#541)', async () => {
+    const { tutor, pet, token } = await newTutor();
+    const { service } = await newHost({}, { price: 10 });
+    const text = 'x'.repeat(1000);
+
+    const full = await post({ ...validBody(service, pet), medications: `  ${text}  ` }, { token });
+    assert.deepStrictEqual([full.status, full.data.medications], [201, text]);
+    for (const [offset, medications] of [[20, '   '], [30, ''], [40, null]]) {
+        const res = await post({ ...validBody(service, pet), startDate: day(offset), endDate: day(offset + 1), medications }, { token });
+        assert.deepStrictEqual([res.status, res.data.medications], [201, null], JSON.stringify(medications));
+    }
+    for (const medications of [`${text}x`, 1, ['Apoquel'], { name: 'Apoquel' }, true]) {
+        const res = await post({ ...validBody(service, pet), medications }, { token });
+        assert.deepStrictEqual([res.status, res.data.details.map((detail) => detail.field)], [400, ['medications']], JSON.stringify(medications).slice(0, 20));
+    }
+    assert.strictEqual(await prisma.reservation.count({ where: { tutorId: tutor.id } }), 4);
+});
+
 test('fim igual ou antes do início: 400 em endDate', async () => {
     const { pet, token } = await newTutor();
     const { service } = await newHost();
