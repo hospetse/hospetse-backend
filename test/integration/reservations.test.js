@@ -96,7 +96,7 @@ function post(body, { token, key = randomUUID() } = {}) {
     return http.post('/api/v1/reservations', body, { headers });
 }
 
-const validBody = (service, pet) => ({ serviceId: service.id, petId: pet.id, startDate: day(10), endDate: day(13), notes: 'Toma remédio às 8h' });
+const validBody = (service, pet) => ({ serviceId: service.id, petId: pet.id, startDate: day(10), endDate: day(13), notes: 'Toma remédio às 8h', medications: ' Apoquel 16 mg às 8h ' });
 
 // Reserva gravada direto no banco, para ocupar (ou não) a agenda do Host e do pet
 function booked(service, { tutor, pet }, start, end, status = 'accepted') {
@@ -135,6 +135,7 @@ test('dados válidos: 201 com uma solicitação pendente e o snapshot da diária
         dailyPrice: 120.5,
         totalValue: 361.5,
         notes: 'Toma remédio às 8h',
+        medications: 'Apoquel 16 mg às 8h',
         createdAt: res.data.createdAt,
     });
     const saved = await prisma.reservation.findMany({ where: { tutorId: tutor.id } });
@@ -188,20 +189,22 @@ test('mesma chave com outra intenção: 409 IDEMPOTENCY_KEY_REUSED', async () =>
 
     await post(validBody(service, pet), { token, key });
     const res = await post({ ...validBody(service, pet), endDate: day(15) }, { token, key });
+    const otherMedication = await post({ ...validBody(service, pet), medications: null }, { token, key });
 
     assert.strictEqual(res.status, 409);
     assert.strictEqual(res.data.code, 'IDEMPOTENCY_KEY_REUSED');
+    assert.strictEqual(otherMedication.data.code, 'IDEMPOTENCY_KEY_REUSED');
 });
 
 test('payload inválido: 400 com todos os campos e nada gravado', async () => {
     const { tutor, token } = await newTutor();
 
-    const res = await post({ startDate: day(-1), endDate: '2026-02-30', notes: 'x'.repeat(1001), tutorId: tutor.id }, { token, key: null });
+    const res = await post({ startDate: day(-1), endDate: '2026-02-30', notes: 'x'.repeat(1001), medications: 1, tutorId: tutor.id }, { token, key: null });
 
     assert.strictEqual(res.status, 400);
     assert.strictEqual(res.data.code, 'VALIDATION_ERROR');
     assert.deepStrictEqual(res.data.details.map((detail) => detail.field), [
-        'Idempotency-Key', 'serviceId', 'petId', 'startDate', 'endDate', 'notes', 'tutorId',
+        'Idempotency-Key', 'serviceId', 'petId', 'startDate', 'endDate', 'notes', 'medications', 'tutorId',
     ]);
     assert.strictEqual(await prisma.reservation.count({ where: { tutorId: tutor.id } }), 0);
 });
