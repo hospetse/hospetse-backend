@@ -7,12 +7,14 @@ const REASON_MAX = 500;
 // Lançamento do pagamento decidido (#528), dentro da transação do webhook. Um único por transação: se já existe
 // (webhook repetido), o índice parcial financial_entries_payment_once_idx descarta o segundo sem erro
 export function recordPaymentEntry(tx, transaction) {
+    const contract = transaction.reservation ?? transaction.serviceRequest;
     return tx.financialEntry.createMany({
         data: {
             transactionId: transaction.id,
             reservationId: transaction.reservationId,
-            tutorId: transaction.reservation.tutorId,
-            providerId: transaction.reservation.service.providerId,
+            serviceRequestId: transaction.serviceRequestId,
+            tutorId: contract.tutorId,
+            providerId: contract.service.providerId,
             type: 'payment',
             amount: transaction.value,
             status: transaction.status,
@@ -42,6 +44,7 @@ export async function recordCorrectionService(originalEntryId, { amount, reason 
         data: {
             transactionId: original.transactionId,
             reservationId: original.reservationId,
+            serviceRequestId: original.serviceRequestId,
             tutorId: original.tutorId,
             providerId: original.providerId,
             type: 'correction',

@@ -8,14 +8,16 @@ export const IDEMPOTENCY_KEY_MAX = 100;
 
 // Intenção de pagamento idempotente (HSP-PBI-073-TSK-01 #527, ADR-016). Quem chama (#530) já conferiu o Tutor e o status da contratação.
 // Mesma contratação e mesma chave = mesma tentativa: o resultado é reaproveitado e o gateway não cobra de novo.
-export async function createPaymentIntentService({ reservation, paymentMethodToken, idempotencyKey }) {
+export async function createPaymentIntentService({ reservation, serviceRequest, paymentMethodToken, idempotencyKey }) {
     // A chave vem do cliente: vazia ou maior que a coluna viraria erro 500 no Prisma
     if (typeof idempotencyKey !== 'string' || idempotencyKey.trim() === '' || idempotencyKey.length > IDEMPOTENCY_KEY_MAX) {
         throw new AppError('Parâmetros inválidos', 400, 'VALIDATION_ERROR', [
             { field: 'idempotencyKey', message: `texto de 1 a ${IDEMPOTENCY_KEY_MAX} caracteres` },
         ]);
     }
-    let transaction = await findAttempt(reservation.id, idempotencyKey) ?? await createAttempt(reservation, idempotencyKey);
+    const subject = serviceRequest ? { serviceRequestId: serviceRequest.id } : { reservationId: reservation.id };
+    const { totalValue } = serviceRequest ?? reservation;
+    let transaction = await findPaymentAttempt(subject, idempotencyKey) ?? await createAttempt(subject, totalValue, idempotencyKey);
 
     // Tentativa já decidida (aprovada ou recusada): devolve sem chamar o gateway
     if (transaction.status !== 'pending') return transaction;
@@ -27,7 +29,7 @@ export async function createPaymentIntentService({ reservation, paymentMethodTok
         currency: 'brl',
         paymentMethodToken,
         idempotencyKey: transaction.id,
-        metadata: { reservationId: reservation.id, transactionId: transaction.id },
+        metadata: { ...subject, transactionId: transaction.id },
     });
 
     // Só sai de pending: se o webhook (#528) já decidiu, o count é 0 e o resultado dele vale
@@ -39,29 +41,29 @@ export async function createPaymentIntentService({ reservation, paymentMethodTok
     return transaction;
 }
 
-function findAttempt(reservationId, idempotencyKey) {
-    return prisma.paymentTransaction.findUnique({
-        where: { reservationId_idempotencyKey: { reservationId, idempotencyKey } },
+export function findPaymentAttempt(subject, idempotencyKey) {
+    return prisma.paymentTransaction.findFirst({
+        where: { ...subject, idempotencyKey, type: 'payment' },
         select: FIELDS,
     });
 }
 
 // O valor é o snapshot da contratação (totalValue), nunca um valor vindo do App
-async function createAttempt(reservation, idempotencyKey) {
+async function createAttempt(subject, totalValue, idempotencyKey) {
     try {
         return await prisma.paymentTransaction.create({
-            data: { reservationId: reservation.id, type: 'payment', status: 'pending', value: reservation.totalValue, idempotencyKey },
+            data: { ...subject, type: 'payment', status: 'pending', value: totalValue, idempotencyKey },
             select: FIELDS,
         });
     } catch (error) {
         if (error.code !== 'P2002') throw error;
         // Corrida com a mesma chave: a outra requisição criou primeiro, e a tentativa dela vale para as duas
-        const attempt = await findAttempt(reservation.id, idempotencyKey);
+        const attempt = await findPaymentAttempt(subject, idempotencyKey);
         if (attempt) return attempt;
         // Chave diferente, mas já existe pagamento pendente ou aprovado (índice parcial da migration #527).
         // Aprovado: a contratação já está paga. Pendente: o App espera o resultado da tentativa em andamento
         const active = await prisma.paymentTransaction.findFirst({
-            where: { reservationId: reservation.id, type: 'payment', status: { in: ['pending', 'approved'] } },
+            where: { ...subject, type: 'payment', status: { in: ['pending', 'approved'] } },
             select: { status: true },
         });
         if (active?.status === 'approved') throw new AppError('Esta contratação já foi paga', 409, 'RESERVATION_NOT_PAYABLE');

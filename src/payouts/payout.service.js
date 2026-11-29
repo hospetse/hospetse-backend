@@ -18,8 +18,10 @@ async function balanceOf(db, provider, userId, now) {
             where: { providerId: provider.id, type: 'host_net', status: 'approved' },
             select: {
                 reservationId: true,
+                serviceRequestId: true,
                 amount: true,
                 createdAt: true,
+                serviceRequest: { select: { totalValue: true, platformFeeAmount: true } },
                 reservation: {
                     select: { totalValue: true, platformFeeAmount: true, occurrences: { select: { status: true, targetUserId: true, createdAt: true } } },
                 },
@@ -28,14 +30,18 @@ async function balanceOf(db, provider, userId, now) {
         }),
         db.payoutRequest.findMany({ where: { providerId: provider.id }, select: { status: true, amount: true } }),
     ]);
-    const items = entries.map((entry) => ({
-        reservationId: entry.reservationId,
-        gross: entry.reservation.totalValue,
-        fee: entry.reservation.platformFeeAmount,
-        net: entry.amount,
-        finishedAt: entry.createdAt,
-        ...entryStatus({ finishedAt: entry.createdAt, occurrences: entry.reservation.occurrences }, userId, now),
-    }));
+    const items = entries.map((entry) => {
+        const contract = entry.reservation ?? entry.serviceRequest;
+        return {
+            reservationId: entry.reservationId,
+            ...(entry.serviceRequestId ? { serviceRequestId: entry.serviceRequestId } : {}),
+            gross: contract.totalValue,
+            fee: contract.platformFeeAmount,
+            net: entry.amount,
+            finishedAt: entry.createdAt,
+            ...entryStatus({ finishedAt: entry.createdAt, occurrences: entry.reservation?.occurrences ?? [] }, userId, now),
+        };
+    });
     return { items, ...summarizeBalance(items, payouts) };
 }
 
@@ -73,6 +79,7 @@ export async function getBalanceService(user, now = new Date()) {
         destinations: saved.payoutDestination ?? {},
         items: balance.items.map((item) => ({
             reservationId: item.reservationId,
+            ...(item.serviceRequestId ? { serviceRequestId: item.serviceRequestId } : {}),
             gross: money(item.gross),
             platformFee: money(item.fee),
             net: money(item.net),

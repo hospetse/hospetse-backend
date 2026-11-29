@@ -5,6 +5,7 @@ import { notify } from '../notifications/notification.service.js';
 // Eventos do Stripe tratados na Sprint 8 e o status que levam à transação. Os outros são registrados e ignorados
 const HANDLED = { 'payment_intent.succeeded': 'approved', 'payment_intent.payment_failed': 'rejected' };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const CONTRACT = { select: { tutorId: true, tutor: { select: { userId: true } }, service: { select: { providerId: true, provider: { select: { userId: true } } } } } };
 
 // Retorno do gateway (HSP-PBI-073-TSK-02 #528). O evento já chega com a assinatura conferida. Tudo numa transação de banco.
 // Cada efeito é idempotente por conta própria, porque a resposta do Stripe à #527 pode ter decidido a transação antes do webhook:
@@ -22,7 +23,7 @@ export function handlePaymentEventService(event) {
         const intent = event.data.object;
         const transactionId = UUID.test(intent.metadata?.transactionId ?? '') ? intent.metadata.transactionId : undefined;
         const found = await tx.paymentTransaction.findFirst({
-            where: { OR: [{ gatewayPaymentId: intent.id }, ...(transactionId ? [{ id: transactionId }] : [])] },
+            where: { type: 'payment', OR: [{ gatewayPaymentId: intent.id }, ...(transactionId ? [{ id: transactionId }] : [])] },
             select: { id: true },
         });
         // Pagamento que não é nosso (ex.: stripe trigger no terminal): fica só o registro do evento
@@ -35,7 +36,7 @@ export function handlePaymentEventService(event) {
         });
         const transaction = await tx.paymentTransaction.findUnique({
             where: { id: found.id },
-            include: { reservation: { select: { tutorId: true, tutor: { select: { userId: true } }, service: { select: { providerId: true, provider: { select: { userId: true } } } } } } },
+            include: { reservation: CONTRACT, serviceRequest: CONTRACT },
         });
         if (transaction.status === 'pending') return 'pending';
 
@@ -46,19 +47,23 @@ export function handlePaymentEventService(event) {
         // 5. Confirma a contratação e avisa o prestador e o Tutor uma única vez: só quem tira a contratação de awaiting_payment notifica.
         // Contratação que já saiu de awaiting_payment (cancelada, por exemplo) fica como está, com o pagamento registrado
         // shortcut: pagamento aprovado de contratação que não aguarda mais pagamento não gera estorno; tratar com o estorno (HPET28)
-        const { count: confirmed } = await tx.reservation.updateMany({
-            where: { id: transaction.reservationId, status: 'awaiting_payment' },
+        const { reservationId, serviceRequestId } = transaction;
+        const id = serviceRequestId ?? reservationId;
+        const contract = transaction.serviceRequest ?? transaction.reservation;
+        const model = serviceRequestId ? tx.serviceRequest : tx.reservation;
+        const { count: confirmed } = await model.updateMany({
+            where: { id, status: 'awaiting_payment' },
             data: { status: 'accepted' },
         });
         if (confirmed) {
             await notify(tx, {
                 type: 'payment_approved',
                 // A mesma chave para os dois: o UNIQUE é por destinatário
-                recipients: [transaction.reservation.service.provider.userId, transaction.reservation.tutor.userId],
+                recipients: [contract.service.provider.userId, contract.tutor.userId],
                 eventKey: `payment_approved:${transaction.id}`,
-                reference: { type: 'contract', id: transaction.reservationId },
+                reference: { type: 'contract', id },
                 // JSON para a entrega (FT-026) montar o texto e o link, no mesmo padrão de reservation_rejected
-                data: { reservationId: transaction.reservationId, transactionId: transaction.id },
+                data: { ...(serviceRequestId ? { serviceRequestId } : { reservationId }), transactionId: transaction.id },
             });
         }
         return 'approved';

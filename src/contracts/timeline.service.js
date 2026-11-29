@@ -20,7 +20,22 @@ export async function getContractTimelineService(tutor, contractId) {
             },
         })
         : null;
-    if (!reservation) throw new AppError('Contratação não encontrada', 404, 'NOT_FOUND');
+    if (!reservation) {
+        const request = UUID.test(contractId) ? await prisma.serviceRequest.findFirst({
+            where: { id: contractId, tutorId: tutor.id },
+            select: {
+                id: true, status: true, service: { select: { provider: { select: { providerType: true } } } },
+                executionEvents: { orderBy: [{ recordedAt: 'asc' }, { kind: 'desc' }],
+                    select: { kind: true, recordedAt: true, latitude: true, longitude: true, observations: true, photoKey: true } },
+            },
+        }) : null;
+        if (!request) throw new AppError('Contratação não encontrada', 404, 'NOT_FOUND');
+        const items = await Promise.all(request.executionEvents.map(async (event) => ({
+            kind: event.kind, at: event.recordedAt.toISOString(), description: event.observations,
+            photoUrl: await publicFileUrl(event.photoKey), location: { latitude: event.latitude, longitude: event.longitude },
+        })));
+        return { contractId: request.id, type: CONTRACT_TYPES[request.service.provider.providerType], status: request.status, items };
+    }
 
     const events = collectTimelineEvents(reservation).sort(byTime);
     const items = await Promise.all(events.map(async ({ kind, at, description, photoUrl }) => (
@@ -34,8 +49,6 @@ export async function getContractTimelineService(tutor, contractId) {
     };
 }
 
-// Ponto de extensão único da linha do tempo: check-out (#545) e início/fim de visita ou passeio (#570) entram aqui
-// quando essas tasks criarem os campos, sem mudar o contrato.
 function collectTimelineEvents(reservation) {
     const events = reservation.activityLogs.map((log) => ({
         id: log.id,

@@ -2,6 +2,8 @@ import { AppError } from '../lib/app-error.js';
 import { requireTutor } from '../pets/pet-policy.js';
 import { isServiceRequestId, parseReceivedServiceRequests, parseServiceRequest, parseServiceRequestDecision } from './service-request.policy.js';
 import { createServiceRequest, decideServiceRequest, listReceivedServiceRequests } from './service-request.service.js';
+import { parseServiceExecution } from './service-execution.policy.js';
+import { getServiceExecutionAccess, recordServiceExecution } from './service-execution.service.js';
 
 function sendError(res, error) {
     if (error instanceof AppError) {
@@ -40,5 +42,27 @@ export async function decideServiceRequestController(req, res) {
         const { data, details } = parseServiceRequestDecision(req.body);
         if (details.length) throw new AppError('Payload inválido', 400, 'VALIDATION_ERROR', details);
         return res.status(200).json(await decideServiceRequest(req.user, id.toLowerCase(), data));
+    } catch (error) { return sendError(res, error); }
+}
+
+async function executionController(req, res, kind) {
+    try {
+        const { id } = req.params;
+        if (!isServiceRequestId(id)) throw new AppError('Solicitação não encontrada', 404, 'NOT_FOUND');
+        const { details, data } = parseServiceExecution(req.body, req.file, kind);
+        if (details.length) throw new AppError('Payload inválido', 400, 'VALIDATION_ERROR', details);
+        return res.status(200).json(await recordServiceExecution(req.user, id.toLowerCase(), kind, data, req.file.buffer));
+    } catch (error) { return sendError(res, error); }
+}
+
+export const startServiceRequestController = (req, res) => executionController(req, res, 'start');
+export const finishServiceRequestController = (req, res) => executionController(req, res, 'end');
+
+export async function getServiceRequestAccessController(req, res) {
+    try {
+        const { id } = req.params;
+        if (!isServiceRequestId(id)) throw new AppError('Solicitação não encontrada', 404, 'NOT_FOUND');
+        const access = await getServiceExecutionAccess(req.user, id.toLowerCase());
+        return res.set('Cache-Control', 'no-store').status(200).json(access);
     } catch (error) { return sendError(res, error); }
 }
