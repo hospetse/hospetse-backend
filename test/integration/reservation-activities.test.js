@@ -179,3 +179,183 @@ test('reserva de outro Host, inexistente ou id inválido: 404; consulta só do H
     const query = await list(reservation.id, host.auth, { page: 1 });
     assert.deepStrictEqual([query.status, query.data.details.map((detail) => detail.field)], [400, ['page']]);
 });
+
+// Fronteiras e limites (HSP-PBI-050-TSK-03 #541)
+
+const raw = (id, data, headers, auth) => http.post(`/api/v1/reservations/${id}/activities`, data, { headers: { ...auth.headers, ...headers } });
+// Check-in num instante redondo, para mandar a hora da medicação exatamente igual a ele
+const roundCheckIn = () => new Date(Math.floor((Date.now() - 2 * hour) / 1000) * 1000);
+
+test('todo estado fora de checked_in é recusado com 409, inclusive checked_out', async () => {
+    const host = await newHost();
+    const carla = await newTutor();
+    for (const status of ['requested', 'awaiting_payment', 'accepted', 'checked_out', 'completed', 'rejected', 'cancelled']) {
+        const reservation = await stay(host, carla, { status });
+        const res = await register(reservation.id, day, host.auth);
+        assert.deepStrictEqual([res.status, res.data.code], [409, 'RESERVATION_NOT_IN_PROGRESS'], status);
+        assert.deepStrictEqual(await logs(reservation.id), [], status);
+    }
+});
+
+test('ordem das respostas: 404 vem antes de 409 e de 400; 409 vem antes de 400', async () => {
+    const host = await newHost();
+    const other = await newHost();
+    const carla = await newTutor();
+    const closed = await stay(host, carla, { status: 'completed' });
+    // De outro Host, encerrada e com body inválido: 404, para não revelar que existe
+    assert.strictEqual((await register(closed.id, {}, other.auth)).status, 404);
+    assert.strictEqual((await register(randomUUID(), {}, host.auth)).status, 404);
+    // Própria, encerrada e com body inválido: o período decide antes do body
+    assert.strictEqual((await register(closed.id, {}, host.auth)).data.code, 'RESERVATION_NOT_IN_PROGRESS');
+});
+
+test('sem token ou com token inválido: 401; Host em rascunho ou que não é hotel: 403', async () => {
+    const host = await newHost();
+    const carla = await newTutor();
+    const reservation = await stay(host, carla);
+    assert.strictEqual((await http.post(`/api/v1/reservations/${reservation.id}/activities`, day)).status, 401);
+    assert.strictEqual((await register(reservation.id, day, { headers: { Authorization: 'Bearer abc' } })).status, 401);
+    assert.strictEqual((await http.get(`/api/v1/reservations/${reservation.id}/activities`)).status, 401);
+
+    await prisma.provider.update({ where: { id: host.provider.id }, data: { validationStatus: 'draft' } });
+    assert.deepStrictEqual((await register(reservation.id, day, host.auth)).data.code, 'HOST_REQUIRED');
+    await prisma.provider.update({ where: { id: host.provider.id }, data: { validationStatus: 'approved', providerType: 'pet_sitter' } });
+    assert.deepStrictEqual((await register(reservation.id, day, host.auth)).data.code, 'HOST_REQUIRED');
+    assert.deepStrictEqual(await logs(reservation.id), []);
+});
+
+test('texto no limite: 1000 caracteres grava inteiro e aparado; 1001 recusa', async () => {
+    const host = await newHost();
+    const carla = await newTutor();
+    const reservation = await stay(host, carla);
+    const text = 'x'.repeat(1000);
+    const ok = await register(reservation.id, { activities: `  ${text}  `, feeding: text, behavior: 'a' }, host.auth);
+    assert.strictEqual(ok.status, 201);
+    const saved = await logs(reservation.id);
+    assert.deepStrictEqual(saved.map((log) => log.description.length).sort(), [1, 1000, 1000]);
+
+    const long = await register(reservation.id, { ...day, feeding: `${text}x` }, host.auth);
+    assert.deepStrictEqual([long.status, long.data.details.map((detail) => detail.field)], [400, ['feeding']]);
+    assert.strictEqual((await logs(reservation.id)).length, 3);
+});
+
+test('hora da medicação na fronteira: igual ao check-in grava; 1 ms antes ou 1 min no futuro recusa', async () => {
+    const host = await newHost();
+    const carla = await newTutor();
+    const checkedInAt = roundCheckIn();
+    const reservation = await stay(host, carla, { checkedInAt });
+    const medication = (date) => ({ ...day, medication: { description: 'Apoquel', administeredAt: date.toISOString() } });
+
+    for (const date of [new Date(checkedInAt.getTime() - 1), new Date(Date.now() + 60 * 1000)]) {
+        const res = await register(reservation.id, medication(date), host.auth);
+        assert.deepStrictEqual([res.status, res.data.details.map((detail) => detail.field)], [400, ['medication.administeredAt']], date.toISOString());
+    }
+    const ok = await register(reservation.id, medication(checkedInAt), host.auth);
+    assert.strictEqual(ok.status, 201);
+    assert.strictEqual(ok.data.items.at(-1).administeredAt, checkedInAt.toISOString());
+    // Outro fuso, mesmo instante: grava igual em UTC
+    const local = new Date(checkedInAt.getTime() - 3 * hour).toISOString().replace('Z', '-03:00');
+    const again = await register(reservation.id, { ...day, medication: { description: 'Apoquel', administeredAt: local } }, host.auth);
+    assert.strictEqual(again.data.items.at(-1).administeredAt, checkedInAt.toISOString());
+});
+
+test('medicação opcional sem medicamentos na solicitação, mas gravada quando vem', async () => {
+    const host = await newHost();
+    const carla = await newTutor();
+    const reservation = await stay(host, carla, { medications: null });
+    const res = await register(reservation.id, { ...day, medication: { description: 'Vermífugo', administeredAt: new Date().toISOString() } }, host.auth);
+    assert.deepStrictEqual([res.status, res.data.items.map((item) => item.type)], [201, ['activities', 'feeding', 'behavior', 'medication']]);
+});
+
+test('body que não é um objeto JSON: texto, lista, JSON malformado e acima de 100 kb; nada gravado', async () => {
+    const host = await newHost();
+    const carla = await newTutor();
+    const reservation = await stay(host, carla);
+
+    const text = await raw(reservation.id, 'activities=x', { 'Content-Type': 'text/plain' }, host.auth);
+    assert.deepStrictEqual([text.status, text.data.details.map((detail) => detail.field)], [400, ['body']]);
+    const list = await register(reservation.id, [day], host.auth);
+    assert.deepStrictEqual([list.status, list.data.details.map((detail) => detail.field)], [400, ['body']]);
+    const broken = await raw(reservation.id, '{"activities":', { 'Content-Type': 'application/json' }, host.auth);
+    assert.deepStrictEqual([broken.status, broken.data.code], [400, 'VALIDATION_ERROR']);
+    const huge = await register(reservation.id, { ...day, activities: 'x'.repeat(200 * 1024) }, host.auth);
+    assert.strictEqual(huge.status, 413);
+    assert.deepStrictEqual(await logs(reservation.id), []);
+});
+
+test('id em maiúsculas é o mesmo UUID; resposta só com os campos do contrato e hora do servidor', async () => {
+    const host = await newHost();
+    const carla = await newTutor();
+    const reservation = await stay(host, carla);
+    const before = Date.now();
+    const res = await register(reservation.id.toUpperCase(), day, host.auth);
+    const afterIt = Date.now();
+    assert.strictEqual(res.status, 201);
+    assert.deepStrictEqual(Object.keys(res.data).sort(), ['items', 'registeredAt', 'reservationId']);
+    assert.ok(res.data.items.every((item) => Object.keys(item).sort().join() === 'administeredAt,description,id,registeredAt,type'));
+    const at = Date.parse(res.data.registeredAt);
+    assert.ok(at >= before && at <= afterIt);
+    // Nada de autor, Tutor ou Host na resposta (LGPD): só o id do registro
+    const body = JSON.stringify(res.data);
+    for (const personal of [host.user.id, host.user.email, carla.user.id, carla.tutor.id]) assert.ok(!body.includes(personal));
+    assert.strictEqual((await list(reservation.id.toUpperCase(), carla.auth)).status, 200);
+});
+
+test('consulta: vazia antes do primeiro registro; depois, em ordem cronológica e na ordem dos campos dentro do registro', async () => {
+    const host = await newHost();
+    const carla = await newTutor();
+    const reservation = await stay(host, carla);
+    assert.deepStrictEqual((await list(reservation.id, carla.auth)).data, { reservationId: reservation.id, items: [] });
+
+    const morning = await register(reservation.id, { bath: 'Banho', behavior: 'Agitado', feeding: 'Ração', activities: 'Manhã' }, host.auth);
+    const night = await register(reservation.id, { ...day, walk: 'Passeio' }, host.auth);
+    const read = await list(reservation.id, carla.auth);
+    assert.deepStrictEqual(read.data.items.map((item) => item.type), ['activities', 'feeding', 'behavior', 'bath', 'activities', 'feeding', 'behavior', 'walk']);
+    assert.deepStrictEqual(read.data.items, [...morning.data.items, ...night.data.items]);
+});
+
+test('depois do check-out: o Tutor e o Host ainda consultam, mas ninguém registra', async () => {
+    const host = await newHost();
+    const carla = await newTutor();
+    const reservation = await stay(host, carla);
+    const created = await register(reservation.id, day, host.auth);
+    await prisma.reservation.update({ where: { id: reservation.id }, data: { status: 'completed' } });
+
+    for (const auth of [carla.auth, host.auth]) assert.deepStrictEqual((await list(reservation.id, auth)).data.items, created.data.items);
+    assert.strictEqual((await register(reservation.id, day, host.auth)).status, 409);
+});
+
+test('ninguém altera nem apaga registro: PUT, PATCH e DELETE não existem', async () => {
+    const host = await newHost();
+    const carla = await newTutor();
+    const reservation = await stay(host, carla);
+    const { data } = await register(reservation.id, day, host.auth);
+    const item = data.items[0].id;
+    for (const auth of [carla.auth, host.auth]) {
+        for (const method of ['put', 'patch', 'delete']) {
+            for (const url of [`/api/v1/reservations/${reservation.id}/activities`, `/api/v1/reservations/${reservation.id}/activities/${item}`]) {
+                const res = await http.request({ method, url, data: { description: 'alterado' }, ...auth });
+                assert.strictEqual(res.status, 404, `${method} ${url}`);
+            }
+        }
+    }
+    assert.deepStrictEqual((await list(reservation.id, carla.auth)).data.items, data.items);
+});
+
+test('a guarda de contratação só sai de POST /reservations/:id/activities', async () => {
+    const someone = await newUser();
+    for (const path of ['/api/v1/reservations', '/api/v1/reservations/abc/activities-x', '/api/v1/reservations/abc/activities/1']) {
+        const res = await http.post(path, {}, someone.auth);
+        assert.deepStrictEqual([res.status, res.data.code], [403, 'PROFILE_INCOMPLETE'], path);
+    }
+});
+
+test('dois registros ao mesmo tempo na mesma hospedagem: os dois gravam, sem misturar as partes', async () => {
+    const host = await newHost();
+    const carla = await newTutor();
+    const reservation = await stay(host, carla);
+    const [a, b] = await Promise.all([register(reservation.id, day, host.auth), register(reservation.id, { ...day, walk: 'Passeio' }, host.auth)]);
+    assert.deepStrictEqual([a.status, b.status], [201, 201]);
+    assert.deepStrictEqual([a.data.items.length, b.data.items.length], [3, 4]);
+    assert.strictEqual((await logs(reservation.id)).length, 7);
+});
