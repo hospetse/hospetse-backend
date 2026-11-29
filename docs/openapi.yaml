@@ -510,7 +510,7 @@ paths:
         - `ban`: a conta fica `banned` na hora.
         - `archive`: fecha sem penalidade e sem notificação; `reason` é a justificativa.
 
-        O fim automático da suspensão e a reversão ficam na #415. O bloqueio do login fica na #582.
+        O fim automático da suspensão e a reversão estão na #415. O bloqueio do login fica na #582.
       security:
         - userJwt: []
       parameters:
@@ -544,6 +544,110 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
               example: { code: OCCURRENCE_ALREADY_DECIDED, message: A ocorrência já foi decidida }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /api/v1/admin/penalties/{id}/revert:
+    post:
+      tags: [Administração]
+      operationId: revertAdminPenalty
+      summary: Reverte uma penalidade aplicada por engano (#415)
+      description: |
+        A penalidade fica `reverted`, com quem reverteu, quando e o motivo; o registro original não é apagado (DA-10).
+        Vale para penalidade ativa ou já encerrada. A conta volta na hora para o estado que as outras penalidades
+        ainda pedem (banida, suspensa ou ativa). Nova auditoria `penalty.reverted` e notificação `penalty_reverted`,
+        na mesma transação.
+
+        O fim de uma suspensão vencida não passa por aqui: uma rotina interna encerra a cada 5 min, com auditoria
+        `penalty.ended` de autor nulo (sistema) e notificação `penalty_ended`.
+      security:
+        - userJwt: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReasonRequest' }
+            example: { reason: Denúncia comprovadamente falsa }
+      responses:
+        '200':
+          description: Penalidade revertida
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [penaltyId, status, revertedAt, accountStatus]
+                properties:
+                  penaltyId: { type: string, format: uuid }
+                  status: { type: string, enum: [reverted] }
+                  revertedAt: { type: string, format: date-time }
+                  accountStatus: { type: string, enum: [pending, active, suspended, banned, inactive] }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/TokenInvalid' }
+        '403': { $ref: '#/components/responses/NotAdmin' }
+        '404':
+          description: Não encontrado ou id fora do formato
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { code: NOT_FOUND, message: Penalidade não encontrada }
+        '409':
+          description: |
+            - `PENALTY_ALREADY_REVERTED`: a penalidade já foi revertida.
+            - `SELF_DECISION`: a penalidade é da conta do próprio Administrador.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { code: PENALTY_ALREADY_REVERTED, message: A penalidade já foi revertida }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /api/v1/admin/users/{id}/reactivate:
+    post:
+      tags: [Administração]
+      operationId: reactivateAdminUser
+      summary: Reativa uma conta inativa (#415)
+      description: |
+        Só conta `inactive` volta para `active` (RF-ADM-05). Conta suspensa ou banida é recusada: punição só sai pela
+        reversão da penalidade (RN-09). Auditoria `user.reactivated` e notificação `account_reactivated`, na mesma transação.
+      security:
+        - userJwt: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReasonRequest' }
+            example: { reason: Usuário pediu para voltar }
+      responses:
+        '200':
+          description: Conta reativada
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [userId, status, reactivatedAt]
+                properties:
+                  userId: { type: string, format: uuid }
+                  status: { type: string, enum: [active] }
+                  reactivatedAt: { type: string, format: date-time }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/TokenInvalid' }
+        '403': { $ref: '#/components/responses/NotAdmin' }
+        '404':
+          description: Não encontrado ou id fora do formato
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { code: NOT_FOUND, message: Usuário não encontrado }
+        '409':
+          description: |
+            - `USE_PENALTY_REVERSAL`: conta suspensa ou banida; use a reversão da penalidade.
+            - `ACCOUNT_NOT_INACTIVE`: a conta não está inativa.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { code: USE_PENALTY_REVERSAL, message: 'Conta suspensa ou banida: use a reversão da penalidade' }
         '500': { $ref: '#/components/responses/InternalError' }
 
   /api/v1/admin/users:
@@ -2702,6 +2806,12 @@ components:
             startsAt: { type: string, format: date-time }
             endsAt: { type: [string, 'null'], format: date-time }
         accountStatus: { type: string, enum: [pending, active, suspended, banned, inactive], description: Estado da conta depois da decisão }
+    ReasonRequest:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason: { type: string, minLength: 1, maxLength: 500 }
     Notification:
       type: object
       description: Uma notificação na lista do usuário (#555)
@@ -2712,14 +2822,15 @@ components:
           type: string
           enum: [reservation_requested, reservation_accepted, reservation_rejected, payment_approved, reservation_checked_in,
                  reservation_checked_out, service_started, service_finished, provider_validation_approved,
-                 provider_validation_rejected, new_message, penalty_applied]
+                 provider_validation_rejected, new_message, penalty_applied,
+                 penalty_ended, penalty_reverted, account_reactivated]
           description: Os tipos sem produtor ainda (reservation_checked_out, service_started e service_finished) entram com a #545 e a #570
         reference:
           type: [object, 'null']
           description: A tela que a notificação abre. null só em notificação antiga de tipo que a #554 não conhecia
           required: [type, id]
           properties:
-            type: { type: string, enum: [contract, conversation, provider_validation, penalty] }
+            type: { type: string, enum: [contract, conversation, provider_validation, penalty, account] }
             id: { type: string, format: uuid }
         read: { type: boolean }
         createdAt: { type: string, format: date-time }

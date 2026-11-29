@@ -36,6 +36,7 @@ import { getContractTimelineController } from './contracts/timeline.controller.j
 import { listMyNotificationsController } from './notifications/notification.controller.js';
 import { createReportController } from './reports/report.controller.js';
 import { decideOccurrenceController, listOccurrencesController } from './admin/occurrences.controller.js';
+import { reactivateUserController, revertPenaltyController } from './admin/penalties.controller.js';
 
 // Tempo máximo que /health/ready espera pela verificação do banco.
 export const READY_TIMEOUT_MS = 2000;
@@ -114,6 +115,9 @@ app.get('/api/v1/admin/users/:id', getUserController);
 // Fila de ocorrências e decisão (HSP-PBI-023-TSK-04 #414). Ordem: JWT do usuário → papel Administrador → (JSON, na decisão) → controller.
 app.get('/api/v1/admin/occurrences', listOccurrencesController);
 app.post('/api/v1/admin/occurrences/:id/decision', express.json(), decideOccurrenceController);
+// Reversão de penalidade e reativação de conta inativa (HSP-PBI-023-TSK-06 #415). Ordem: JWT do usuário → papel Administrador → JSON → controller.
+app.post('/api/v1/admin/penalties/:id/revert', express.json(), revertPenaltyController);
+app.post('/api/v1/admin/users/:id/reactivate', express.json(), reactivateUserController);
 
 // Provisionamento do USER pelo Auth Server (TSK-01 #259). Ordem: token de serviço → leitura do JSON → controller.
 app.put('/api/v1/internal/users/:authUserId', express.json(), provisionUserController);

@@ -638,7 +638,8 @@ model Report {
 // Auditoria das ações administrativas (#413, RNF-PRI-03). Só inserção: o banco recusa UPDATE e DELETE (trigger)
 model AuditLog {
   id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  actorId    String   @map("actor_id") @db.Uuid
+  // null = sistema (rotina do fim automático, #415)
+  actorId    String?  @map("actor_id") @db.Uuid
   action     String   @db.VarChar(50)
   entityType String   @map("entity_type") @db.VarChar(30)
   entityId   String   @map("entity_id") @db.Uuid
@@ -646,7 +647,7 @@ model AuditLog {
   // Só ids e valores do que mudou (LGPD)
   data       Json?
   createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
-  actor      User     @relation(fields: [actorId], references: [id])
+  actor      User?    @relation(fields: [actorId], references: [id], onDelete: Restrict)
 
   @@index([entityType, entityId, createdAt])
   @@index([actorId])
