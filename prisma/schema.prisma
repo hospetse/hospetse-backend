@@ -42,6 +42,7 @@ model User {
   penalties          Penalty[]      @relation("PenalizedUser")
   sentMessages       Message[]
   appliedPenalties   Penalty[]      @relation("PenaltyAppliedBy")
+  activityLogs       PetActivityLog[]
   updatedAt          DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   @@map("users")
@@ -293,6 +294,8 @@ model Reservation {
   // Snapshot da diária no momento da solicitação (#494): mudar o preço do serviço depois não altera a solicitação
   dailyPrice       Decimal?             @map("daily_price") @db.Decimal(10, 2)
   notes            String?              @db.VarChar(1000)
+  // Medicamentos informados pelo Tutor na solicitação (#539): preenchido, a rotina diária exige o registro da medicação
+  medications      String?              @db.VarChar(1000)
   // Header Idempotency-Key (#494): o reenvio da mesma intenção devolve a solicitação já criada
   idempotencyKey   String?              @map("idempotency_key") @db.VarChar(100)
   pet              Pet                  @relation(fields: [petId], references: [id])
@@ -323,7 +326,12 @@ model PetActivityLog {
   description   String?
   photoUrl      String?     @map("photo_url") @db.VarChar(2048)
   registeredAt  DateTime    @default(now()) @map("registered_at") @db.Timestamptz(3)
+  // Quem registrou (#539). Nulo nos registros anteriores à rotina diária
+  authorId      String?     @map("author_id") @db.Uuid
+  // Quando a medicação foi dada (#539): só no activity_type medication
+  administeredAt DateTime?  @map("administered_at") @db.Timestamptz(3)
   reservation   Reservation @relation(fields: [reservationId], references: [id], onDelete: Cascade)
+  author        User?       @relation(fields: [authorId], references: [id], onDelete: Restrict)
 
   @@index([reservationId, registeredAt])
   @@map("pet_activity_logs")
