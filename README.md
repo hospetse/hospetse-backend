@@ -626,7 +626,7 @@ O aceite revalida o intervalo registrado, muda para `awaiting_payment` e bloquei
 - `PATCH /api/v1/service-requests/{id}/finish` muda `checked_in` para `completed`. Com pagamento aprovado pelo valor original e taxa registrada, grava o líquido (`totalValue − platformFeeAmount`) e inclui o lançamento no saldo do prestador.
 - As duas rotas recebem `multipart/form-data`, com `file` (foto JPEG, PNG ou WebP até 5 MB), `latitude` e `longitude`. O fim também aceita `observations` com até 1000 caracteres. O cuidador deve estar ativo, aprovado e ser o destinatário da solicitação. O retorno inclui `id`, `status` e `recordedAt`.
 - `GET /api/v1/service-requests/{id}/access` entrega endereço, telefone e instruções ao cuidador destinatário na data do serviço, enquanto o estado é `accepted` ou `checked_in`. A resposta não fica em cache. Após a conclusão, a rota retorna `404`.
-- A transição, a evidência e a notificação são gravadas juntas. Na conclusão, o lançamento financeiro participa da mesma transação. As fotos são privadas, e o Tutor consulta as evidências da própria contratação, incluindo coordenadas e URL temporária, em `GET /api/v1/contracts/{id}/timeline`.
+- A transição, o registro em `pet_activity_logs` e a notificação são gravados juntos. Cada solicitação tem no máximo um registro `start` e um `end`. Na conclusão, o lançamento financeiro participa da mesma transação. As fotos são privadas, e o Tutor consulta as evidências da própria contratação, incluindo coordenadas e URL temporária, em `GET /api/v1/contracts/{id}/timeline`.
 
 | Status | `code` | Caso |
 | --- | --- | --- |

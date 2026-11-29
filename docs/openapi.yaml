@@ -3478,7 +3478,7 @@ components:
         status: { type: string, enum: [requested, awaiting_payment, accepted, checked_in, checked_out, completed, rejected, cancelled] }
         items:
           type: array
-          description: Ordem cronológica crescente (`at`, com desempate por id)
+          description: Ordem cronológica crescente por `at`. Na hospedagem, o ID desempata. Na visita ou no passeio, o início precede o fim no mesmo instante.
           items:
             type: object
             required: [kind, at, description, photoUrl]

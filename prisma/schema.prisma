@@ -359,7 +359,7 @@ model ServiceRequest {
   tutor              Tutor    @relation(fields: [tutorId], references: [id])
   pet                Pet      @relation(fields: [petId], references: [id])
   service            Service  @relation(fields: [serviceId], references: [id])
-  executionEvents    ServiceExecutionEvent[]
+  activityLogs       PetActivityLog[]
   transactions       PaymentTransaction[]
   financialEntries   FinancialEntry[]
 
@@ -369,35 +369,26 @@ model ServiceRequest {
   @@map("service_requests")
 }
 
-model ServiceExecutionEvent {
-  serviceRequestId String         @map("service_request_id") @db.Uuid
-  kind             String         @db.VarChar(5)
-  recordedAt       DateTime       @map("recorded_at") @db.Timestamptz(3)
-  latitude         Float
-  longitude        Float
-  photoKey         String         @map("photo_key") @db.VarChar(2048)
-  observations     String?        @db.VarChar(1000)
-  serviceRequest   ServiceRequest @relation(fields: [serviceRequestId], references: [id], onDelete: Cascade)
-
-  @@id([serviceRequestId, kind])
-  @@map("service_execution_events")
-}
-
 model PetActivityLog {
   id            String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  reservationId String      @map("reservation_id") @db.Uuid
+  reservationId String?     @map("reservation_id") @db.Uuid
+  serviceRequestId String?  @map("service_request_id") @db.Uuid
   activityType  String      @map("activity_type") @db.VarChar(100)
   description   String?
   photoUrl      String?     @map("photo_url") @db.VarChar(2048)
+  latitude      Float?
+  longitude     Float?
   registeredAt  DateTime    @default(now()) @map("registered_at") @db.Timestamptz(3)
   // Quem registrou (#539). Nulo nos registros anteriores à rotina diária
   authorId      String?     @map("author_id") @db.Uuid
   // Quando a medicação foi dada (#539): só no activity_type medication
   administeredAt DateTime?  @map("administered_at") @db.Timestamptz(3)
-  reservation   Reservation @relation(fields: [reservationId], references: [id], onDelete: Cascade)
+  reservation   Reservation? @relation(fields: [reservationId], references: [id], onDelete: Cascade)
+  serviceRequest ServiceRequest? @relation(fields: [serviceRequestId], references: [id], onDelete: Cascade)
   author        User?       @relation(fields: [authorId], references: [id], onDelete: Restrict)
 
   @@index([reservationId, registeredAt])
+  @@index([serviceRequestId, registeredAt])
   @@map("pet_activity_logs")
 }
 

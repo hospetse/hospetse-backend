@@ -50,7 +50,10 @@ export async function recordServiceExecution(user, id, kind, location, photo) {
             const status = ending ? 'completed' : 'checked_in';
             const { count } = await tx.serviceRequest.updateMany({ where: { ...where, status: request.status }, data: { status } });
             if (!count) throw new AppError('A etapa do serviço já mudou', 409, 'SERVICE_EXECUTION_CONFLICT');
-            await tx.serviceExecutionEvent.create({ data: { serviceRequestId: id, kind, recordedAt, photoKey, ...location } });
+            await tx.petActivityLog.create({ data: {
+                serviceRequestId: id, activityType: kind, registeredAt: recordedAt, photoUrl: photoKey, authorId: user.id,
+                latitude: location.latitude, longitude: location.longitude, description: location.observations,
+            } });
             if (ending) await settleExecution(tx, id, request, provider.id);
             const type = ending ? 'service_finished' : 'service_started';
             await notify(tx, { type, recipients: [request.tutor.userId], eventKey: `${type}:${id}`,
@@ -59,10 +62,10 @@ export async function recordServiceExecution(user, id, kind, location, photo) {
         });
     } catch (error) {
         // Só remove a foto se o banco confirmar que ela não foi usada, inclusive após falha de conexão no commit.
-        const saved = await prisma.serviceExecutionEvent.findUnique({
-            where: { serviceRequestId_kind: { serviceRequestId: id, kind } }, select: { photoKey: true },
+        const saved = await prisma.petActivityLog.findFirst({
+            where: { serviceRequestId: id, activityType: kind }, select: { photoUrl: true },
         }).catch(() => undefined);
-        if (saved !== undefined && saved?.photoKey !== photoKey) await storage.remove(photoKey).catch(() => {});
+        if (saved !== undefined && saved?.photoUrl !== photoKey) await storage.remove(photoKey).catch(() => {});
         throw error;
     }
 }
