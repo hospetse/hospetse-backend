@@ -2,8 +2,8 @@ import { checkQueryFields, isSingleValue, parsePagination } from '../lib/query.j
 
 // Papéis do filtro: tutor e provider vêm dos perfis do usuário; admin, do tipo da conta
 export const USER_ROLES = ['tutor', 'provider', 'admin'];
-// Os valores do CHECK de users.status. A #413 revê os estados da conta
-export const USER_STATUSES = ['active', 'blocked', 'suspended', 'pending'];
+// Os valores do CHECK de users.status (estados da conta, DA-01, #413)
+export const USER_STATUSES = ['pending', 'active', 'suspended', 'banned', 'inactive'];
 const ALLOWED = ['q', 'role', 'status', 'page', 'pageSize'];
 
 // Query da consulta de usuários (GET /api/v1/admin/users, #580), sem banco.

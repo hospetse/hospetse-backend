@@ -27,10 +27,10 @@ test('q: de 2 a 100 caracteres, contados sem os espaços das pontas', () => {
 
 test('role e status: só os valores do contrato', () => {
     for (const role of ['tutor', 'provider', 'admin']) assert.strictEqual(parseUserListQuery({ role }).filters.role, role);
-    for (const status of ['active', 'blocked', 'suspended', 'pending']) assert.strictEqual(parseUserListQuery({ status }).filters.status, status);
-    assert.deepStrictEqual(parseUserListQuery({ role: 'host', status: 'banned' }).details, [
+    for (const status of ['pending', 'active', 'suspended', 'banned', 'inactive']) assert.strictEqual(parseUserListQuery({ status }).filters.status, status);
+    assert.deepStrictEqual(parseUserListQuery({ role: 'host', status: 'blocked' }).details, [
         { field: 'role', message: 'um de: tutor, provider, admin' },
-        { field: 'status', message: 'um de: active, blocked, suspended, pending' },
+        { field: 'status', message: 'um de: pending, active, suspended, banned, inactive' },
     ]);
     assert.deepStrictEqual(fields({ role: '', status: '' }), ['role', 'status']);
 });
@@ -46,7 +46,7 @@ test('page e pageSize: inteiros dentro da faixa', () => {
 });
 
 test('parâmetro desconhecido ou repetido: erro no campo, sem escolher um dos valores', () => {
-    assert.deepStrictEqual(parseUserListQuery({ email: 'a@b.dev', q: ['ab', 'cd'], status: ['active', 'blocked'] }).details, [
+    assert.deepStrictEqual(parseUserListQuery({ email: 'a@b.dev', q: ['ab', 'cd'], status: ['active', 'banned'] }).details, [
         { field: 'email', message: 'não faz parte do contrato' },
         { field: 'q', message: 'informe uma única vez' },
         { field: 'status', message: 'informe uma única vez' },
@@ -54,7 +54,7 @@ test('parâmetro desconhecido ou repetido: erro no campo, sem escolher um dos va
 });
 
 test('vários erros saem juntos e nenhum filtro é devolvido', () => {
-    const result = parseUserListQuery({ sort: 'name', q: 'a', role: 'host', status: 'banned', page: '0', pageSize: '51' });
+    const result = parseUserListQuery({ sort: 'name', q: 'a', role: 'host', status: 'blocked', page: '0', pageSize: '51' });
     assert.deepStrictEqual(result.details.map((detail) => detail.field), ['sort', 'q', 'role', 'status', 'page', 'pageSize']);
     assert.strictEqual(result.filters, undefined);
 });

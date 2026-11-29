@@ -28,7 +28,7 @@ import { createPetController, deletePetController, listPetsController, updatePet
 import { createReservationController } from './reservations/create-reservation.controller.js';
 import { listHostReservationsController } from './reservations/list-host-reservations.controller.js';
 import { createActivitiesController, listActivitiesController } from './reservations/activity.controller.js';
-import { acceptHostReservationController, checkInHostReservationController, rejectHostReservationController } from './reservations/decide-host-reservation.controller.js';
+import { acceptHostReservationController, checkInHostReservationController, checkOutHostReservationController, rejectHostReservationController } from './reservations/decide-host-reservation.controller.js';
 import { stripeWebhookController } from './payments/webhook.controller.js';
 import { getContractPaymentController, payContractController } from './payments/contract-payment.controller.js';
 import { listMessagesController, openConversationController } from './conversations/conversation.controller.js';
@@ -136,6 +136,7 @@ app.delete('/api/v1/me/pets/:id', deletePetController);
 // Solicitação de hospedagem (HSP-PBI-039-TSK-01 #494). Ordem: JWT do usuário → conta e perfil aptos → leitura do JSON → controller.
 app.post('/api/v1/reservations', express.json(), createReservationController);
 app.patch('/api/v1/reservations/:id/check-in', express.json(), checkInHostReservationController);
+app.patch('/api/v1/reservations/:id/check-out', express.json(), checkOutHostReservationController);
 // Rotina diária da hospedagem (HSP-PBI-050-TSK-01 #539). Ordem: JWT do usuário → (JSON, no registro) → controller.
 app.post('/api/v1/reservations/:id/activities', express.json(), createActivitiesController);
 app.get('/api/v1/reservations/:id/activities', listActivitiesController);
