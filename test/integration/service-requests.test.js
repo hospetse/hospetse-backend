@@ -95,8 +95,15 @@ test('cria uma visita, guarda o preço e os detalhes privados e notifica o prest
     assert.equal(saved.accessInstructions, data.accessInstructions);
     assert.deepEqual(saved.medications, data.medications);
     assert.equal(await prisma.reservation.count({ where: { tutorId: tutor.tutor.id } }), 0);
-    const notices = await prisma.notification.findMany({ where: { userId: sitter.id, type: 'service_request_created' } });
+    const notices = await prisma.notification.findMany({ where: { userId: sitter.id, type: 'reservation_requested' } });
     assert.deepEqual(notices.map(({ content }) => JSON.parse(content)), [{ serviceRequestId: created.id }]);
+    const feed = await call('/api/v1/me/notifications', sitter.headers);
+    assert.equal(feed.status, 200);
+    assert.equal(feed.body.total, 1);
+    const [{ type, reference, ...summary }] = feed.body.items;
+    assert.equal(type, 'reservation_requested');
+    assert.deepEqual(reference, { type: 'contract', id: created.id });
+    assert.deepEqual(Object.keys(summary).sort(), ['createdAt', 'id', 'read']);
 
     await prisma.service.update({ where: { id: sitter.service.id }, data: { price: 90 } });
     assert.deepEqual(await send(tutor, data, key), { status: 200, body: created });
@@ -186,5 +193,5 @@ test('rejeita perfil, pet, prestador e dados inválidos sem criar solicitação 
     await prisma.pet.update({ where: { id: tutor.pet.id }, data: { active: false } });
     assert.equal((await send(tutor, data)).body.details[0].field, 'petId');
     assert.equal(await prisma.serviceRequest.count({ where: { tutorId: tutor.tutor.id } }), 0);
-    assert.equal(await prisma.notification.count({ where: { userId: sitter.id, type: 'service_request_created' } }), 0);
+    assert.equal(await prisma.notification.count({ where: { userId: sitter.id, type: 'reservation_requested' } }), 0);
 });
