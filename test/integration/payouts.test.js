@@ -92,6 +92,9 @@ function pay(id, fields, file = pdf, headers = adminHeaders) {
 }
 const fail = (id, body, headers = adminHeaders) => http.post(`/api/v1/admin/payouts/${id}/fail`, body, { headers });
 const pix = { key: 'host@exemplo.com' };
+// A fila do Administrador é global e vai da mais antiga para a mais nova: o pedido olhado na fila ganha uma data de 2001,
+// para aparecer na primeira página mesmo com pedidos de outras rodadas no banco
+const firstInQueue = (id) => prisma.payoutRequest.update({ where: { id }, data: { requestedAt: new Date(Date.UTC(2001, 0, 1)) } });
 const ted = { bankCode: '001', branch: '1234', account: '12345-6', accountType: 'checking' };
 
 test('saldo: liberado depois de 5 dias úteis, pendente antes, retido com ocorrência aberta; bruto, taxa e líquido por contratação', async () => {
@@ -180,6 +183,7 @@ test('Administrador: fila, registro do pagamento com comprovante, uma vez só; p
     const host = await newHost();
     await completed(host, new Date(Date.now() - 10 * DAY));
     const { data: payout } = await request(host, { amount: 100, method: 'ted', destination: ted });
+    await firstInQueue(payout.id);
 
     const queue = await http.get('/api/v1/admin/payouts', { headers: adminHeaders, params: { pageSize: 50 } });
     assert.strictEqual(queue.status, 200);
@@ -230,6 +234,7 @@ test('falha na transferência: o prestador é avisado com o motivo e o valor fic
     assert.strictEqual((await request(host, { amount: 1, method: 'pix' })).data.code, 'INSUFFICIENT_BALANCE');
 
     // O Administrador trata o caso (DA-12): transfere de novo e registra o pagamento do mesmo pedido
+    await firstInQueue(payout.id);
     const queue = await http.get('/api/v1/admin/payouts', { headers: adminHeaders, params: { status: 'failed', pageSize: 50 } });
     assert.ok(queue.data.items.some((item) => item.id === payout.id), 'a fila mostra os pedidos com falha');
     const paid = await pay(payout.id, { paidAmount: '255', paidAt: new Date(Date.now() - 1000).toISOString(), paidMethod: 'pix', transferId: 'E2' });
@@ -292,7 +297,7 @@ test('duplicidade: a chave vale por prestador; outro destino com a mesma chave �
     assert.deepStrictEqual([mine.data.total, mine.data.items.every((item) => item.amount === 10)], [1, true]);
 });
 
-test('Administrador ao mesmo tempo: dois registros de pagamento, ou pagamento e falha, só um vale e não sobra comprovante', async () => {
+test('Administrador ao mesmo tempo: dois pagamentos, só um vale; pagamento e falha terminam pagos; nunca sobra comprovante', async () => {
     const host = await newHost();
     await completed(host, new Date(Date.now() - 10 * DAY));
     const { data: first } = await request(host, { amount: 100, method: 'pix', destination: pix });
@@ -302,11 +307,14 @@ test('Administrador ao mesmo tempo: dois registros de pagamento, ou pagamento e 
     assert.strictEqual(await prisma.auditLog.count({ where: { entityId: first.id } }), 1);
 
     const { data: second } = await request(host, { amount: 100, method: 'pix' });
-    const race = await Promise.all([pay(second.id, paidFields('100')), fail(second.id, { reason: 'Banco fora do ar' })]);
-    assert.deepStrictEqual([race[0].status, race[1].status].sort(), [200, 409]);
-    const { status } = await prisma.payoutRequest.findUniqueOrThrow({ where: { id: second.id } });
-    assert.strictEqual(filesOf(second.id), status === 'paid' ? 1 : 0, 'comprovante só existe se o pagamento venceu');
-    assert.strictEqual(await prisma.notification.count({ where: { referenceId: second.id } }), 1);
+    // Se a falha grava primeiro, o pagamento ainda vale: é o Administrador tratando o pedido com falha (DA-12).
+    // Se o pagamento grava primeiro, a falha é recusada. Nos dois casos o pedido termina pago, com um comprovante.
+    const [paid, failed] = await Promise.all([pay(second.id, paidFields('100')), fail(second.id, { reason: 'Banco fora do ar' })]);
+    assert.strictEqual(paid.status, 200);
+    assert.ok([200, 409].includes(failed.status));
+    const row = await prisma.payoutRequest.findUniqueOrThrow({ where: { id: second.id } });
+    assert.deepStrictEqual([row.status, filesOf(second.id)], ['paid', 1]);
+    assert.strictEqual(await prisma.notification.count({ where: { referenceId: second.id } }), failed.status === 200 ? 2 : 1);
 });
 
 test('falha sem valor incorreto registrado: valor errado no pagamento recusa e nada muda; o banco recusa linha incoerente', async () => {
