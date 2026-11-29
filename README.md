@@ -745,6 +745,17 @@ Reservas anteriores sem taxa registrada continuam retornando `409 PLATFORM_FEE_U
 
 Para executar o teste de integração do check-out, aplique as migrations em um schema PostgreSQL local vazio com prefixo `checkout_545_test_` e configure `CHECK_OUT_TEST_DATABASE_URL` apontando para ele. O teste cria lançamentos imutáveis. Use um schema descartável para cada rodada.
 
+## Estorno integral e parcial (#590)
+
+Regras da PO na #589, só para hospedagem nesta sprint (visita e passeio entram quando tiverem pagamento). Quem abre é o Administrador, a partir do pedido do Tutor ao suporte ou da decisão de uma ocorrência; o cancelamento pelo app (HSP-PBI-047, Sprint 10) passa a chamar o mesmo fluxo.
+
+- **Abertura:** `POST /api/v1/admin/reservations/{id}/refunds` calcula a divisão do valor pago e guarda para análise. Uma solicitação por contratação, mesmo recusada.
+- **Casos:** `early_cancellation` (mais de 48 h antes, devolve tudo com a taxa), `late_cancellation` (não usado menos 30%, com 20% da retenção para o prestador e 10% para a plataforma), `provider_fault` (não usado, sem retenção) e `service_problem` (concluída, valor pedido pelo Tutor até o total). Nos dois do meio, o Administrador informa as diárias usadas.
+- **Prazo:** contratação concluída só até 5 dias úteis depois da finalização, ou enquanto houver ocorrência aberta. É a mesma carência do saldo: enquanto o estorno está em análise ou no Stripe, o valor do prestador fica `held`.
+- **Aprovação:** `POST /api/v1/admin/refunds/{id}/approve` pede o refund ao Stripe com a própria solicitação como chave de idempotência. Em `service_problem`, o Administrador ajusta o valor e informa quanto sai do líquido do prestador (`providerDeduction`); o restante fica com a plataforma. A resposta do Stripe ou o webhook (`refund.created`, `refund.updated`, `refund.failed`), o que chegar primeiro, confirma.
+- **Confirmação:** grava o lançamento `refund`, ajusta o líquido do prestador (cria o `host_net` se não houve check-out, ou grava uma `correction`), muda a contratação (`accepted` → `cancelled`; `checked_in` → `completed`) e notifica o Tutor (`refund_approved`). Recusa do Stripe deixa a solicitação `failed`, sem lançamento. Com o Stripe fora do ar, ela fica `processing` e pode ser aprovada de novo sem estornar duas vezes.
+- **Recusa na análise:** `POST /api/v1/admin/refunds/{id}/reject`, com motivo.
+
 ## Saldo e repasse manual (#586)
 
 Regras da PO na #585. Valem para hospedagem, visita e passeio.
