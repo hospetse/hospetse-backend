@@ -27,6 +27,7 @@ import { startContractController } from './contracts/contracts.controller.js';
 import { createPetController, deletePetController, listPetsController, updatePetController } from './pets/pet.controller.js';
 import { createReservationController } from './reservations/create-reservation.controller.js';
 import { listHostReservationsController } from './reservations/list-host-reservations.controller.js';
+import { createActivitiesController, listActivitiesController } from './reservations/activity.controller.js';
 import { acceptHostReservationController, checkInHostReservationController, checkOutHostReservationController, rejectHostReservationController } from './reservations/decide-host-reservation.controller.js';
 import { stripeWebhookController } from './payments/webhook.controller.js';
 import { getContractPaymentController, payContractController } from './payments/contract-payment.controller.js';
@@ -92,8 +93,10 @@ app.use('/api/v1', (req, res, next) =>
 
 // Contratação protegida por padrão (TSK-05 #263): todo POST sob estes caminhos exige conta e perfil aptos.
 // Só o POST: consultar ou cancelar o que já existe continua liberado para quem não pode mais contratar.
+// A rotina diária (#539) fica fora: quem registra é o Host, que não contrata nada.
 const CONTRACT_PATHS = ['/api/v1/reservations', '/api/v1/service-requests', '/api/v1/checkout'];
-app.use(CONTRACT_PATHS, (req, res, next) => (req.method === 'POST' ? requireCanContract(req, res, next) : next()));
+const isActivityPath = (path) => /^\/[^/]+\/activities\/?$/i.test(path);
+app.use(CONTRACT_PATHS, (req, res, next) => (req.method === 'POST' && !isActivityPath(req.path) ? requireCanContract(req, res, next) : next()));
 
 // Área administrativa protegida por padrão (HSP-PBI-007-TSK-04 #313): sem o papel, 403 em qualquer caminho sob /admin.
 app.use('/api/v1/admin', requireAdmin);
@@ -144,6 +147,9 @@ app.delete('/api/v1/me/pets/:id', deletePetController);
 app.post('/api/v1/reservations', express.json(), createReservationController);
 app.patch('/api/v1/reservations/:id/check-in', express.json(), checkInHostReservationController);
 app.patch('/api/v1/reservations/:id/check-out', express.json(), checkOutHostReservationController);
+// Rotina diária da hospedagem (HSP-PBI-050-TSK-01 #539). Ordem: JWT do usuário → (JSON, no registro) → controller.
+app.post('/api/v1/reservations/:id/activities', express.json(), createActivitiesController);
+app.get('/api/v1/reservations/:id/activities', listActivitiesController);
 
 // Pagamento da contratação (HSP-PBI-067-TSK-01 #530). Ordem: JWT do usuário → conta e perfil aptos → JSON → controller.
 app.post('/api/v1/contracts/:id/payment', requireCanContract, express.json(), payContractController);

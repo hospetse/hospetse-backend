@@ -10,6 +10,7 @@ const HOST_RESERVATION_FIELDS = {
     dailyPrice: true,
     totalValue: true,
     notes: true,
+    medications: true,
     createdDate: true,
     tutor: { select: { name: true } },
     pet: { select: { petName: true, petSpecies: true, petSize: true, petBreed: true, medicalNotes: true, behavioralNotes: true } },
