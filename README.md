@@ -398,6 +398,20 @@ Rota usada pela tela "Completar perfil" do app (Task #275, HSP-PBI-002-TSK-04). 
 - \[assunção\] Formato do telefone e do CEP: alinhar com o mobile.
 - Telefone como campo obrigatório do perfil completo: decisão do time, a validar com a PO (a #272 foi removida).
 
+## Detalhes públicos do cuidador: `GET /api/v1/providers/{id}`
+
+A #583 consulta um Pet Sitter ou Pet Walker ativo e aprovado pelo ID. Qualquer usuário autenticado pode consultar o perfil público. A resposta traz `id`, `providerType`, `name`, `pictureUrl`, `serviceCity`, `serviceNeighborhoods`, `serviceId`, `price`, `administersMedication` e `durationWalk`, em minutos para Walker. A foto do bucket é devolvida como URL temporária. Contato, documentos e endereço completo ficam privados.
+
+O preço e o `serviceId` vêm do serviço ativo de menor ID e ficam `null` se o prestador ainda não tiver serviço ativo. `[assunção, #583]` Os horários continuam na busca `GET /api/v1/providers/search`; a #564 revalida a disponibilidade quando o Tutor envia a solicitação.
+
+| Status | `code` | Caso |
+| --- | --- | --- |
+| `200` | — | Perfil público do cuidador |
+| `401` | `TOKEN_INVALID` | JWT ausente ou inválido |
+| `404` | `NOT_FOUND` | UUID inválido, cuidador inexistente ou inelegível, inclusive hotel |
+| `404` | `USER_NOT_FOUND` | Usuário do JWT não encontrado |
+| `500` | `INTERNAL_ERROR` | Falha inesperada |
+
 ## Detalhes públicos do Host: `GET /api/v1/hosts/{id}`
 
 Rota usada pelo Tutor para ver um Host antes de solicitar (Task #479, HSP-PBI-031-TSK-01).
@@ -597,7 +611,28 @@ O serviço confere o pet ativo do Tutor, a compatibilidade, a aprovação do pre
 | `409` | `PERIOD_UNAVAILABLE` / `PET_ALREADY_BOOKED` / `IDEMPOTENCY_KEY_REUSED` | Horário indisponível, pet ocupado ou chave de outra intenção |
 | `500` | `INTERNAL_ERROR` | Falha inesperada |
 
-O aceite, a recusa e a consulta do detalhe pelo prestador seguem na #567. O pagamento da solicitação com ID próprio depende da integração com o fluxo de pagamento.
+O pagamento da solicitação com ID próprio depende da integração com o fluxo de pagamento.
+
+## Solicitações recebidas e decisão de visita ou passeio (#567)
+
+- `GET /api/v1/providers/me/requests` lista as solicitações em `requested` do cuidador autenticado, ativo e aprovado. Aceita `page` (padrão 1) e `pageSize` (padrão 20, máximo 50). A página vem da mais antiga para a mais recente, com desempate por ID. Cada item inclui nome do Tutor, pet, início, fim, bairro do serviço, valor registrado e `requiresMedicationConfirmation`. Contato, endereço completo e instruções de acesso ficam privados.
+- `POST /api/v1/service-requests/{id}/decision` recebe `{"decision":"accept"}` ou `{"decision":"reject","reason":"Motivo da recusa"}`. O motivo é obrigatório na recusa e tem até 500 caracteres após remover espaços nas pontas. Se houver medicamentos, o aceite exige `"confirmsMedicationResponsibility": true`. Só o cuidador destinatário, ativo e aprovado, pode decidir.
+
+O aceite revalida o intervalo registrado, muda para `awaiting_payment` e bloqueia o horário. A recusa muda para `rejected` e mantém o horário livre. As duas decisões registram `decidedAt` e notificam o Tutor na mesma transação. O resultado traz `id`, `status`, `decidedAt` e `rejectionReason` (nulo no aceite).
+
+| Status | `code` | Caso |
+| --- | --- | --- |
+| `200` | — | Página de solicitações ou decisão registrada |
+| `400` | `VALIDATION_ERROR` | Query ou corpo inválido, motivo ausente ou confirmação de medicação obrigatória |
+| `401` | `TOKEN_INVALID` | Token ausente ou inválido |
+| `403` | `PROVIDER_NOT_APPROVED` | Cuidador inativo ou não aprovado |
+| `404` | `NOT_FOUND` / `USER_NOT_FOUND` | Solicitação inválida, inexistente ou de outro prestador, perfil de cuidador ausente ou usuário inexistente |
+| `409` | `RESERVATION_ALREADY_DECIDED` / `PERIOD_UNAVAILABLE` / `PET_ALREADY_BOOKED` | Decisão já tomada, horário indisponível ou pet ocupado |
+| `500` | `INTERNAL_ERROR` | Falha inesperada |
+
+**Pendências**
+
+- \[provisório\] O prazo de cancelamento automático por falta de resposta aguarda decisão da RN-02 no PBI #197.
 
 ## Solicitação de hospedagem: `POST /api/v1/reservations`
 

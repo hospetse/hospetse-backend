@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { AppError } from '../lib/app-error.js';
+import { isRealDate } from '../lib/date.js';
 import { checkQueryFields, isSingleValue, parsePagination } from '../lib/query.js';
 import { addBusinessDays } from '../reports/report-policy.js';
 
@@ -126,7 +127,8 @@ export function parsePaidBody(body, now = new Date()) {
 
     const amount = parseMoney(paidAmount);
     if (!amount || amount.lte(0)) invalid('paidAmount', 'valor em reais maior que zero, com até duas casas decimais');
-    const at = typeof paidAt === 'string' && DATE_TIME.test(paidAt) ? new Date(paidAt) : null;
+    // isRealDate no dia: o Date aceita 30/02 virando 02/03 sem erro
+    const at = typeof paidAt === 'string' && DATE_TIME.test(paidAt) && isRealDate(paidAt.slice(0, 10)) ? new Date(paidAt) : null;
     if (!at || Number.isNaN(at.getTime())) invalid('paidAt', 'data e hora ISO 8601 com fuso');
     else if (at > now) invalid('paidAt', 'não pode ser no futuro');
     if (!PAYOUT_METHODS.includes(paidMethod)) invalid('paidMethod', `um de: ${PAYOUT_METHODS.join(', ')}`);

@@ -1,7 +1,15 @@
 import { AppError } from '../lib/app-error.js';
 import { requireTutor } from '../pets/pet-policy.js';
-import { parseServiceRequest } from './service-request.policy.js';
-import { createServiceRequest } from './service-request.service.js';
+import { isServiceRequestId, parseReceivedServiceRequests, parseServiceRequest, parseServiceRequestDecision } from './service-request.policy.js';
+import { createServiceRequest, decideServiceRequest, listReceivedServiceRequests } from './service-request.service.js';
+
+function sendError(res, error) {
+    if (error instanceof AppError) {
+        return res.status(error.statusCode).json({ code: error.code, message: error.message, details: error.details });
+    }
+    console.log(`solicitação de serviço: erro ${error.name}`);
+    return res.status(500).json({ code: 'INTERNAL_ERROR', message: 'Erro inesperado' });
+}
 
 export async function createServiceRequestController(req, res) {
     try {
@@ -14,11 +22,23 @@ export async function createServiceRequestController(req, res) {
             id, status, providerId: provider.id, providerType: provider.providerType,
             serviceId, petId, startsAt, endsAt, totalValue: Number(totalValue), createdAt,
         });
-    } catch (error) {
-        if (error instanceof AppError) {
-            return res.status(error.statusCode).json({ code: error.code, message: error.message, details: error.details });
-        }
-        console.log(`solicitação de serviço: erro ${error.name}`);
-        return res.status(500).json({ code: 'INTERNAL_ERROR', message: 'Erro inesperado' });
-    }
+    } catch (error) { return sendError(res, error); }
+}
+
+export async function listReceivedServiceRequestsController(req, res) {
+    try {
+        const { pagination, details } = parseReceivedServiceRequests(req.query);
+        if (details.length) throw new AppError('Parâmetros inválidos', 400, 'VALIDATION_ERROR', details);
+        return res.status(200).json(await listReceivedServiceRequests(req.user, pagination));
+    } catch (error) { return sendError(res, error); }
+}
+
+export async function decideServiceRequestController(req, res) {
+    try {
+        const { id } = req.params;
+        if (!isServiceRequestId(id)) throw new AppError('Solicitação não encontrada', 404, 'NOT_FOUND');
+        const { data, details } = parseServiceRequestDecision(req.body);
+        if (details.length) throw new AppError('Payload inválido', 400, 'VALIDATION_ERROR', details);
+        return res.status(200).json(await decideServiceRequest(req.user, id.toLowerCase(), data));
+    } catch (error) { return sendError(res, error); }
 }
