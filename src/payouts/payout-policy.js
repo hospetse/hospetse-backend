@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { AppError } from '../lib/app-error.js';
+import { isRealDate } from '../lib/date.js';
 import { checkQueryFields, isSingleValue, parsePagination } from '../lib/query.js';
 import { addBusinessDays } from '../reports/report-policy.js';
 
@@ -55,9 +56,10 @@ export function transferFees(env = process.env) {
 // liberação, segura o valor: aberta, ou penalizada contra o próprio prestador (concluída com ressalva). Arquivada, ou com
 // penalidade só do Tutor, libera. Uma ocorrência aberta depois da liberação não puxa de volta o que já entrou no saldo.
 // shortcut: penalizada contra o prestador fica retida sem prazo; quem decide o destino desse valor é o estorno (#590)
-export function entryStatus({ finishedAt, occurrences }, providerUserId, now) {
+// Estorno em análise ou pedido ao Stripe (#590) também retém: o valor do prestador ainda pode mudar.
+export function entryStatus({ finishedAt, occurrences, refundPending = false }, providerUserId, now) {
     const availableAt = addBusinessDays(finishedAt, RELEASE_BUSINESS_DAYS);
-    const held = occurrences.some((occurrence) => occurrence.createdAt < availableAt
+    const held = refundPending || occurrences.some((occurrence) => occurrence.createdAt < availableAt
         && (occurrence.status === 'open' || (occurrence.status === 'penalized' && occurrence.targetUserId === providerUserId)));
     const status = held ? 'held' : availableAt <= now ? 'available' : 'pending';
     return { status, availableAt };
@@ -125,7 +127,8 @@ export function parsePaidBody(body, now = new Date()) {
 
     const amount = parseMoney(paidAmount);
     if (!amount || amount.lte(0)) invalid('paidAmount', 'valor em reais maior que zero, com até duas casas decimais');
-    const at = typeof paidAt === 'string' && DATE_TIME.test(paidAt) ? new Date(paidAt) : null;
+    // isRealDate no dia: o Date aceita 30/02 virando 02/03 sem erro
+    const at = typeof paidAt === 'string' && DATE_TIME.test(paidAt) && isRealDate(paidAt.slice(0, 10)) ? new Date(paidAt) : null;
     if (!at || Number.isNaN(at.getTime())) invalid('paidAt', 'data e hora ISO 8601 com fuso');
     else if (at > now) invalid('paidAt', 'não pode ser no futuro');
     if (!PAYOUT_METHODS.includes(paidMethod)) invalid('paidMethod', `um de: ${PAYOUT_METHODS.join(', ')}`);

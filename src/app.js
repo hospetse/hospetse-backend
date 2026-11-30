@@ -20,6 +20,7 @@ import { addCareDocumentController, addCarePhotoController, addHostDocumentContr
 import { uploadFile } from './middlewares/upload-file.js';
 import { searchHostsController } from './hosts/host-search.controller.js';
 import { getCareAvailabilityController, saveCareAvailabilityController, searchCareProvidersController } from './providers/care-availability.controller.js';
+import { careDetailsController } from './providers/care-details.controller.js';
 import { createServiceRequestController, decideServiceRequestController, listReceivedServiceRequestsController,
     startServiceRequestController, finishServiceRequestController, getServiceRequestAccessController } from './providers/service-request.controller.js';
 import { blockPeriodController, getAgendaController, unblockDayController } from './hosts/agenda.controller.js';
@@ -40,6 +41,7 @@ import { listMyNotificationsController } from './notifications/notification.cont
 import { createReportController } from './reports/report.controller.js';
 import { decideOccurrenceController, listOccurrencesController } from './admin/occurrences.controller.js';
 import { reactivateUserController, revertPenaltyController } from './admin/penalties.controller.js';
+import { approveRefundController, createRefundController, listRefundsController, rejectRefundController } from './refunds/refund.controller.js';
 import { failPayoutController, getBalanceController, listMyPayoutsController, listPayoutsController, payPayoutController, requestPayoutController } from './payouts/payout.controller.js';
 
 // Tempo máximo que /health/ready espera pela verificação do banco.
@@ -134,6 +136,11 @@ app.post('/api/v1/admin/users/:id/reactivate', express.json(), reactivateUserCon
 app.get('/api/v1/admin/payouts', listPayoutsController);
 app.post('/api/v1/admin/payouts/:id/pay', uploadFile('document', 4), payPayoutController);
 app.post('/api/v1/admin/payouts/:id/fail', express.json(), failPayoutController);
+// Estorno integral e parcial com o Stripe (HSP-PBI-075-TSK-02 #590): o Administrador abre, analisa e aprova ou recusa
+app.post('/api/v1/admin/reservations/:id/refunds', express.json(), createRefundController);
+app.get('/api/v1/admin/refunds', listRefundsController);
+app.post('/api/v1/admin/refunds/:id/approve', express.json(), approveRefundController);
+app.post('/api/v1/admin/refunds/:id/reject', express.json(), rejectRefundController);
 
 // Provisionamento do USER pelo Auth Server (TSK-01 #259). Ordem: token de serviço → leitura do JSON → controller.
 app.put('/api/v1/internal/users/:authUserId', express.json(), provisionUserController);
@@ -148,6 +155,7 @@ app.put('/api/v1/me/tutor-profile', express.json(), tutorProfileController);
 app.get('/api/v1/hosts/search', searchHostsController);
 app.get('/api/v1/providers/search', searchCareProvidersController);
 app.get('/api/v1/providers/me/requests', listReceivedServiceRequestsController);
+app.get('/api/v1/providers/:id', careDetailsController);
 // Detalhes públicos do Host (HSP-PBI-031-TSK-01 #479). Ordem: JWT do usuário → controller (GET, sem body).
 app.get('/api/v1/hosts/:id', hostDetailsController);
 

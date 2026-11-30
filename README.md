@@ -398,6 +398,20 @@ Rota usada pela tela "Completar perfil" do app (Task #275, HSP-PBI-002-TSK-04). 
 - \[assunção\] Formato do telefone e do CEP: alinhar com o mobile.
 - Telefone como campo obrigatório do perfil completo: decisão do time, a validar com a PO (a #272 foi removida).
 
+## Detalhes públicos do cuidador: `GET /api/v1/providers/{id}`
+
+A #583 consulta um Pet Sitter ou Pet Walker ativo e aprovado pelo ID. Qualquer usuário autenticado pode consultar o perfil público. A resposta traz `id`, `providerType`, `name`, `pictureUrl`, `serviceCity`, `serviceNeighborhoods`, `serviceId`, `price`, `administersMedication` e `durationWalk`, em minutos para Walker. A foto do bucket é devolvida como URL temporária. Contato, documentos e endereço completo ficam privados.
+
+O preço e o `serviceId` vêm do serviço ativo de menor ID e ficam `null` se o prestador ainda não tiver serviço ativo. `[assunção, #583]` Os horários continuam na busca `GET /api/v1/providers/search`; a #564 revalida a disponibilidade quando o Tutor envia a solicitação.
+
+| Status | `code` | Caso |
+| --- | --- | --- |
+| `200` | — | Perfil público do cuidador |
+| `401` | `TOKEN_INVALID` | JWT ausente ou inválido |
+| `404` | `NOT_FOUND` | UUID inválido, cuidador inexistente ou inelegível, inclusive hotel |
+| `404` | `USER_NOT_FOUND` | Usuário do JWT não encontrado |
+| `500` | `INTERNAL_ERROR` | Falha inesperada |
+
 ## Detalhes públicos do Host: `GET /api/v1/hosts/{id}`
 
 Rota usada pelo Tutor para ver um Host antes de solicitar (Task #479, HSP-PBI-031-TSK-01).
@@ -786,6 +800,17 @@ Na #545, Raul Jorge definiu 10% como taxa inicial provisória. A PO fixou 15% na
 Reservas anteriores sem taxa registrada continuam retornando `409 PLATFORM_FEE_UNAVAILABLE`. O preenchimento retroativo depende de uma decisão sobre essas reservas (#545).
 
 Para executar o teste de integração do check-out, aplique as migrations em um schema PostgreSQL local vazio com prefixo `checkout_545_test_` e configure `CHECK_OUT_TEST_DATABASE_URL` apontando para ele. O teste cria lançamentos imutáveis. Use um schema descartável para cada rodada.
+
+## Estorno integral e parcial (#590)
+
+Regras da PO na #589, só para hospedagem nesta sprint (visita e passeio entram quando tiverem pagamento). Quem abre é o Administrador, a partir do pedido do Tutor ao suporte ou da decisão de uma ocorrência; o cancelamento pelo app (HSP-PBI-047, Sprint 10) passa a chamar o mesmo fluxo.
+
+- **Abertura:** `POST /api/v1/admin/reservations/{id}/refunds` calcula a divisão do valor pago e guarda para análise. Uma solicitação por contratação, mesmo recusada.
+- **Casos:** `early_cancellation` (mais de 48 h antes, devolve tudo com a taxa), `late_cancellation` (não usado menos 30%, com 20% da retenção para o prestador e 10% para a plataforma), `provider_fault` (não usado, sem retenção) e `service_problem` (concluída, valor pedido pelo Tutor até o total). Nos dois do meio, o Administrador informa as diárias usadas.
+- **Prazo:** contratação concluída só até 5 dias úteis depois da finalização, ou enquanto houver ocorrência aberta. É a mesma carência do saldo: enquanto o estorno está em análise ou no Stripe, o valor do prestador fica `held`.
+- **Aprovação:** `POST /api/v1/admin/refunds/{id}/approve` pede o refund ao Stripe com a própria solicitação como chave de idempotência. Em `service_problem`, o Administrador ajusta o valor e informa quanto sai do líquido do prestador (`providerDeduction`); o restante fica com a plataforma. A resposta do Stripe ou o webhook (`refund.created`, `refund.updated`, `refund.failed`), o que chegar primeiro, confirma.
+- **Confirmação:** grava o lançamento `refund`, ajusta o líquido do prestador (cria o `host_net` se não houve check-out, ou grava uma `correction`), muda a contratação (`accepted` → `cancelled`; `checked_in` → `completed`) e notifica o Tutor (`refund_approved`). Recusa do Stripe deixa a solicitação `failed`, sem lançamento. Com o Stripe fora do ar, ela fica `processing` e pode ser aprovada de novo sem estornar duas vezes.
+- **Recusa na análise:** `POST /api/v1/admin/refunds/{id}/reject`, com motivo.
 
 ## Saldo e repasse manual (#586)
 

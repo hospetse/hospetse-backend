@@ -16,6 +16,20 @@ export class FakePaymentGateway {
     constructor() {
         this.calls = [];             // toda chamada recebida, inclusive as repetidas
         this.charges = new Map();    // idempotencyKey → cobrança criada (no máximo uma por chave)
+        this.refunds = new Map();    // idempotencyKey → estorno criado (#590)
+        // Resultado do próximo estorno novo: approved, pending, rejected ou timeout (o Stripe estorna, a resposta se perde)
+        this.refundResult = 'approved';
+    }
+
+    async createRefund(input) {
+        this.calls.push(input);
+        const saved = this.refunds.get(input.idempotencyKey);
+        if (saved) return saved;
+        const result = this.refundResult;
+        const refund = { gatewayId: `re_fake_${randomUUID()}`, status: result === 'timeout' ? 'approved' : result, failureCode: result === 'rejected' ? 'charge_disputed' : null };
+        this.refunds.set(input.idempotencyKey, refund);
+        if (result === 'timeout') throw new AppError('Pagamento indisponível no momento. Tente de novo', 503, 'PAYMENT_GATEWAY_UNAVAILABLE');
+        return refund;
     }
 
     // Quantas cobranças de verdade foram criadas: é o número que prova "sem cobrança duplicada"

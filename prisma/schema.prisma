@@ -40,6 +40,8 @@ model User {
   provider           Provider?
   decidedValidations Provider[]     @relation("ProviderValidationDecidedBy")
   processedPayouts   PayoutRequest[] @relation("PayoutProcessedBy")
+  createdRefunds     RefundRequest[] @relation("RefundCreatedBy")
+  decidedRefunds     RefundRequest[] @relation("RefundDecidedBy")
   notifications      Notification[]
   penalties          Penalty[]      @relation("PenalizedUser")
   sentMessages       Message[]
@@ -324,6 +326,7 @@ model Reservation {
   review           Review?
   transactions     PaymentTransaction[]
   financialEntries FinancialEntry[]
+  refundRequest    RefundRequest?
   couponUsages     CouponUsage[]
   conversations    Conversation[]
   updatedAt        DateTime             @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -460,6 +463,7 @@ model PaymentTransaction {
   provider         Provider?        @relation(fields: [providerId], references: [id])
   paymentMethod    PaymentMethod?   @relation(fields: [paymentMethodId], references: [id])
   financialEntries FinancialEntry[]
+  refundRequest    RefundRequest?
   updatedAt        DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   // Também existe o índice único parcial payment_transactions_active_payment_idx (só em SQL, migration #527):
@@ -491,7 +495,7 @@ model FinancialEntry {
   serviceRequestId String?           @map("service_request_id") @db.Uuid
   tutorId         String             @map("tutor_id") @db.Uuid
   providerId      String             @map("provider_id") @db.Uuid
-  // payment, host_net ou correction
+  // payment, host_net, correction ou refund (#590)
   type            String             @db.VarChar(20)
   amount          Decimal            @db.Decimal(10, 2)
   // approved ou rejected
@@ -751,4 +755,42 @@ model PayoutRequest {
   @@index([status, requestedAt])
   @@index([processedById])
   @@map("payout_requests")
+}
+
+// Solicitação de estorno (#590, decisões da #589): o Administrador abre, analisa e aprova; a aprovação pede o refund ao
+// Stripe, e o webhook confirma. Uma por contratação. paid_amount = refund_amount + provider_amount + platform_amount
+model RefundRequest {
+  id              String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  reservationId   String              @unique @map("reservation_id") @db.Uuid
+  // early_cancellation, late_cancellation, provider_fault ou service_problem
+  case            String              @db.VarChar(30)
+  // Diárias usadas, informadas pelo Administrador (nesta sprint o pedido chega pelo suporte)
+  usedNights      Int?                @map("used_nights")
+  // Valor pedido pelo Tutor no estorno por problema com o serviço concluído
+  requestedAmount Decimal?            @map("requested_amount") @db.Decimal(10, 2)
+  reason          String              @db.VarChar(500)
+  // requested, rejected, processing (pedido ao Stripe), refunded ou failed
+  status          String              @default("requested") @db.VarChar(20)
+  paidAmount      Decimal             @map("paid_amount") @db.Decimal(10, 2)
+  // Divisão: o que volta ao Tutor, o que fica com o prestador e o que fica com a plataforma
+  refundAmount    Decimal             @map("refund_amount") @db.Decimal(10, 2)
+  providerAmount  Decimal             @map("provider_amount") @db.Decimal(10, 2)
+  platformAmount  Decimal             @map("platform_amount") @db.Decimal(10, 2)
+  createdById     String              @map("created_by") @db.Uuid
+  createdAt       DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  decidedById     String?             @map("decided_by") @db.Uuid
+  decidedAt       DateTime?           @map("decided_at") @db.Timestamptz(3)
+  rejectionReason String?             @map("rejection_reason") @db.VarChar(500)
+  // Transação de estorno (type refund) em payment_transactions, criada na aprovação
+  transactionId   String?             @unique @map("transaction_id") @db.Uuid
+  failureCode     String?             @map("failure_code") @db.VarChar(100)
+  reservation     Reservation         @relation(fields: [reservationId], references: [id], onDelete: Restrict)
+  transaction     PaymentTransaction? @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+  createdBy       User                @relation("RefundCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  decidedBy       User?               @relation("RefundDecidedBy", fields: [decidedById], references: [id], onDelete: Restrict)
+
+  @@index([status, createdAt])
+  @@index([createdById])
+  @@index([decidedById])
+  @@map("refund_requests")
 }

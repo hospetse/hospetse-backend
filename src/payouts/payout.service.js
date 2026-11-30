@@ -10,7 +10,8 @@ const notFound = () => new AppError('Solicitação de repasse não encontrada', 
 const alreadyProcessed = () => new AppError('A solicitação de repasse já foi processada', 409, 'PAYOUT_ALREADY_PROCESSED');
 const money = (value) => (value === null || value === undefined ? null : Number(value));
 
-// Valores líquidos do prestador, gravados no check-out (host_net, #545), com a ocorrência de cada contratação.
+// Valores líquidos do prestador, gravados no check-out (host_net, #545) e corrigidos pelo estorno (#590), com a ocorrência
+// e o estorno de cada contratação.
 // shortcut: sem paginação; um prestador com milhares de contratações concluídas pede um saldo consolidado por mês
 async function balanceOf(db, provider, userId, now) {
     const contractFields = {
@@ -26,8 +27,9 @@ async function balanceOf(db, provider, userId, now) {
                 serviceRequestId: true,
                 amount: true,
                 createdAt: true,
+                corrections: { where: { status: 'approved' }, select: { amount: true } },
                 serviceRequest: { select: contractFields },
-                reservation: { select: contractFields },
+                reservation: { select: { ...contractFields, refundRequest: { select: { status: true } } } },
             },
             orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         }),
@@ -40,9 +42,13 @@ async function balanceOf(db, provider, userId, now) {
             ...(entry.serviceRequestId ? { serviceRequestId: entry.serviceRequestId } : {}),
             gross: contract.totalValue,
             fee: contract.platformFeeAmount,
-            net: entry.amount,
+            net: entry.corrections.reduce((total, correction) => total.plus(correction.amount), entry.amount),
             finishedAt: entry.createdAt,
-            ...entryStatus({ finishedAt: entry.createdAt, occurrences: contract.occurrences }, userId, now),
+            ...entryStatus({
+                finishedAt: entry.createdAt,
+                occurrences: contract.occurrences,
+                refundPending: ['requested', 'processing'].includes(entry.reservation?.refundRequest?.status),
+            }, userId, now),
         };
     });
     return { items, ...summarizeBalance(items, payouts) };

@@ -87,3 +87,70 @@ test('falha, fila e guarda do prestador', () => {
     assert.throws(() => requireProvider({ provider: { validationStatus: 'draft' } }), { code: 'PROVIDER_REQUIRED' });
     assert.deepStrictEqual(requireProvider({ provider: { id: 'p', validationStatus: 'approved' } }), { id: 'p', validationStatus: 'approved' });
 });
+
+// Fronteiras e limites (HSP-PBI-074-TSK-03 #587)
+
+const release = (iso) => entryStatus({ finishedAt: new Date(iso), occurrences: [] }, 'host', new Date(0)).availableAt.toISOString();
+
+test('carência: finalização no fim de semana e na virada do ano', () => {
+    assert.strictEqual(release('2026-11-28T12:00:00.000Z'), '2026-12-04T12:00:00.000Z', 'sábado: 5 úteis a partir de segunda');
+    assert.strictEqual(release('2026-11-29T12:00:00.000Z'), '2026-12-04T12:00:00.000Z', 'domingo');
+    assert.strictEqual(release('2026-12-31T12:00:00.000Z'), '2027-01-07T12:00:00.000Z', 'virada do ano, sem feriados');
+});
+
+test('retenção na fronteira: ocorrência no instante da liberação não retém; 1 ms antes retém', () => {
+    const finishedAt = new Date('2026-11-27T12:00:00.000Z'); // libera em 04/12 12:00
+    const now = new Date('2026-12-10T00:00:00Z');
+    const opened = (iso) => entryStatus({ finishedAt, occurrences: [{ status: 'open', targetUserId: 'host', createdAt: new Date(iso) }] }, 'host', now).status;
+    assert.strictEqual(opened('2026-12-04T12:00:00.000Z'), 'available');
+    assert.strictEqual(opened('2026-12-04T11:59:59.999Z'), 'held');
+});
+
+test('dinheiro no limite do DECIMAL(10,2)', () => {
+    assert.strictEqual(parseMoney('0.01').toFixed(2), '0.01');
+    assert.strictEqual(parseMoney('99999999.99').toFixed(2), '99999999.99');
+    for (const value of ['100000000', '100000000.00', 100000000, '0.001', 1e21]) assert.strictEqual(parseMoney(value), null, String(value));
+});
+
+test('destino: limites da chave PIX e dos dados da conta', () => {
+    const pixKey = (key) => fields(parsePayoutRequest(key0, { amount: 1, method: 'pix', destination: { key } }).details);
+    const key0 = { 'idempotency-key': 'k' };
+    assert.deepStrictEqual(pixKey('x'.repeat(77)), []);
+    assert.deepStrictEqual(pixKey(`  ${'x'.repeat(77)}  `), [], 'o limite conta depois de aparar');
+    assert.deepStrictEqual(pixKey('x'.repeat(78)), ['destination.key']);
+    for (const key of ['', '   ', 1, null]) assert.deepStrictEqual(pixKey(key), ['destination.key'], JSON.stringify(key));
+
+    const account = (patch) => fields(parsePayoutRequest(key0, { amount: 1, method: 'ted', destination: { ...ted, ...patch } }).details);
+    for (const patch of [{ branch: '12345' }, { branch: '1' }, { account: '1234567890123-6' }, { account: '1-X' }, { accountType: 'savings' }]) {
+        assert.deepStrictEqual(account(patch), [], JSON.stringify(patch));
+    }
+    for (const [patch, field] of [
+        [{ bankCode: '0010' }, 'destination.bankCode'], [{ bankCode: 1 }, 'destination.bankCode'],
+        [{ branch: '123456' }, 'destination.branch'], [{ branch: '' }, 'destination.branch'],
+        [{ account: '12345678901234-6' }, 'destination.account'], [{ account: '12345-x' }, 'destination.account'], [{ account: '12345-67' }, 'destination.account'],
+        [{ accountType: 'CHECKING' }, 'destination.accountType'],
+    ]) assert.deepStrictEqual(account(patch), [field], JSON.stringify(patch));
+});
+
+test('Idempotency-Key: até 100 letras, números, - ou _', () => {
+    const errors = (value) => fields(parsePayoutRequest({ 'idempotency-key': value }, { amount: 1, method: 'pix' }).details);
+    assert.deepStrictEqual(errors('a'.repeat(100)), []);
+    assert.deepStrictEqual(errors('A-b_9'), []);
+    for (const value of ['a'.repeat(101), '', 'a b', 'ação', undefined, ['a']]) assert.deepStrictEqual(errors(value), ['Idempotency-Key'], String(value));
+});
+
+test('registro do Administrador: limites do identificador, do motivo e da data', () => {
+    const now = new Date('2026-11-29T20:00:00.000Z');
+    const paid = (patch) => fields(parsePaidBody({ paidAmount: '1', paidAt: '2026-11-29T19:00:00Z', paidMethod: 'pix', transferId: 'E1', ...patch }, now).details);
+    assert.deepStrictEqual(paid({ transferId: 'x'.repeat(100) }), []);
+    assert.deepStrictEqual(paid({ transferId: 'x'.repeat(101) }), ['transferId']);
+    assert.deepStrictEqual(paid({ transferId: '   ' }), ['transferId']);
+    assert.deepStrictEqual(paid({ paidAt: '2026-11-29T20:00:00.000Z' }), [], 'igual a agora passa');
+    assert.deepStrictEqual(paid({ paidAt: '2026-11-29T20:00:00.001Z' }), ['paidAt']);
+    for (const paidAt of ['2026-02-30T10:00:00Z', '2026-11-29T19:00:00', '1764442800000']) assert.deepStrictEqual(paid({ paidAt }), ['paidAt'], paidAt);
+    for (const paidAmount of ['0', '0.00', '-1', '1,00']) assert.deepStrictEqual(paid({ paidAmount }), ['paidAmount'], paidAmount);
+
+    assert.deepStrictEqual(parseFailBody({ reason: 'x'.repeat(500) }).details, []);
+    assert.deepStrictEqual(fields(parseFailBody({ reason: 'x'.repeat(501) }).details), ['reason']);
+    for (const body of [null, [], 'motivo', {}]) assert.deepStrictEqual(fields(parseFailBody(body).details), ['reason'], JSON.stringify(body));
+});
