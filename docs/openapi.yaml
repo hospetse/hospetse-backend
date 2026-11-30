@@ -462,6 +462,137 @@ paths:
         '500': { $ref: '#/components/responses/InternalError' }
 
   # Consulta de usuários: JWT do usuário → papel Administrador → controller.
+  /api/v1/admin/reservations/{id}/refunds:
+    post:
+      tags: [Administração]
+      operationId: createAdminRefund
+      summary: Abre o estorno de uma hospedagem paga (#590)
+      description: |
+        Nesta sprint só o Administrador abre, a partir do pedido do Tutor ao suporte ou da decisão de uma ocorrência (#589).
+        Uma solicitação por contratação, mesmo recusada. Só calcula a divisão e guarda para análise: o Stripe é chamado na
+        aprovação. Casos:
+        - `early_cancellation`: contratação paga, mais de 48 h antes do início. Devolve tudo, com a taxa.
+        - `late_cancellation`: 48 h ou menos antes do início, ou em andamento. Devolve o não usado menos 30%; a retenção vai
+          20% para o prestador e 10% para a plataforma. Exige `usedNights`.
+        - `provider_fault`: responsabilidade do prestador. Devolve o não usado, sem retenção. Exige `usedNights`.
+        - `service_problem`: contratação concluída. `requestedAmount` é o valor pedido pelo Tutor, até o total pago.
+
+        Contratação concluída só até 5 dias úteis depois da finalização, ou enquanto houver ocorrência aberta. Exemplo da PO:
+        R$ 300 por 3 diárias, `late_cancellation` com `usedNights: 1` → Tutor R$ 140, prestador R$ 125, plataforma R$ 35.
+      security:
+        - userJwt: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RefundInput' }
+            example: { case: late_cancellation, usedNights: 1, reason: Tutora buscou o pet depois da primeira noite }
+      responses:
+        '201': { description: Estorno aberto para análise, content: { application/json: { schema: { $ref: '#/components/schemas/Refund' } } } }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/TokenInvalid' }
+        '403': { $ref: '#/components/responses/NotAdmin' }
+        '404': { description: Contratação inexistente ou id fora do formato, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '409':
+          description: Já existe estorno (REFUND_ALREADY_REQUESTED), caso fora do estado ou das 48 h (REFUND_CASE_NOT_ALLOWED), prazo vencido (REFUND_DEADLINE_EXPIRED), sem pagamento aprovado (APPROVED_PAYMENT_REQUIRED) ou sem taxa registrada (PLATFORM_FEE_UNAVAILABLE)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /api/v1/admin/refunds:
+    get:
+      tags: [Administração]
+      operationId: listAdminRefunds
+      summary: Fila de estornos (#590)
+      description: Da mais antiga para a mais nova. Sem `status`, mostra os que esperam análise.
+      security:
+        - userJwt: []
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [requested, rejected, processing, refunded, failed], default: requested } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
+      responses:
+        '200':
+          description: Uma página da fila
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, page, pageSize, total]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Refund' } }
+                  page: { type: integer }
+                  pageSize: { type: integer }
+                  total: { type: integer }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/TokenInvalid' }
+        '403': { $ref: '#/components/responses/NotAdmin' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /api/v1/admin/refunds/{id}/approve:
+    post:
+      tags: [Administração]
+      operationId: approveAdminRefund
+      summary: Aprova o estorno e pede o refund ao Stripe (#590)
+      description: |
+        Uma vez por solicitação, com a própria solicitação como chave de idempotência no Stripe. Só em `service_problem` o
+        body ajusta o valor (`amount`, até o pago) e diz quanto sai do líquido do prestador (`providerDeduction`, até o menor
+        entre o estorno e esse líquido; sem ele, sai tudo do prestador). O restante fica com a plataforma.
+
+        A resposta traz o estado depois do Stripe: `refunded` (confirmado), `processing` (pendente, o webhook confirma) ou
+        `failed` (recusado, nada é lançado como devolvido). Confirmado, o sistema grava o lançamento do estorno, ajusta o
+        líquido do prestador, muda a contratação (`accepted` → `cancelled`; `checked_in` → `completed`) e notifica o Tutor
+        (`refund_approved`). Com o Stripe fora do ar (503), a solicitação fica em `processing` e pode ser aprovada de novo
+        sem estornar duas vezes.
+      security:
+        - userJwt: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                amount: { type: number, exclusiveMinimum: 0, multipleOf: 0.01 }
+                providerDeduction: { type: number, minimum: 0, multipleOf: 0.01 }
+            example: { amount: 100, providerDeduction: 85 }
+      responses:
+        '200': { description: Estado depois da resposta do Stripe, content: { application/json: { schema: { $ref: '#/components/schemas/Refund' } } } }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/TokenInvalid' }
+        '403': { $ref: '#/components/responses/NotAdmin' }
+        '404': { description: Solicitação inexistente ou id fora do formato, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '409': { description: Já decidida (REFUND_ALREADY_DECIDED), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/PaymentGatewayUnavailable' }
+
+  /api/v1/admin/refunds/{id}/reject:
+    post:
+      tags: [Administração]
+      operationId: rejectAdminRefund
+      summary: Recusa o estorno na análise (#590)
+      description: A solicitação continua sendo a única da contratação (#589). O motivo fica na solicitação e na auditoria.
+      security:
+        - userJwt: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason], additionalProperties: false, properties: { reason: { type: string, maxLength: 500 } } }
+      responses:
+        '200': { description: Estorno recusado, content: { application/json: { schema: { $ref: '#/components/schemas/Refund' } } } }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/TokenInvalid' }
+        '403': { $ref: '#/components/responses/NotAdmin' }
+        '404': { description: Solicitação inexistente ou id fora do formato, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '409': { description: Já decidida (REFUND_ALREADY_DECIDED), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '500': { $ref: '#/components/responses/InternalError' }
+
   /api/v1/admin/payouts:
     get:
       tags: [Administração]
@@ -3303,6 +3434,34 @@ components:
         failureCode: { type: [string, 'null'], description: 'Motivo da recusa devolvido pelo gateway (ex.: `card_declined`)' }
         createdAt: { type: string, format: date-time }
 
+    RefundInput:
+      type: object
+      required: [case, reason]
+      additionalProperties: false
+      properties:
+        case: { type: string, enum: [early_cancellation, late_cancellation, provider_fault, service_problem] }
+        usedNights: { type: integer, minimum: 0, description: 'Diárias usadas: só em late_cancellation e provider_fault' }
+        requestedAmount: { type: number, exclusiveMinimum: 0, multipleOf: 0.01, description: 'Valor pedido pelo Tutor: só em service_problem' }
+        reason: { type: string, maxLength: 500, description: Pedido ou decisão que originou o estorno }
+    Refund:
+      type: object
+      required: [id, reservationId, case, usedNights, requestedAmount, reason, status, paidAmount, refundAmount, providerAmount, platformAmount, createdAt, decidedAt, rejectionReason, failureCode]
+      properties:
+        id: { type: string, format: uuid }
+        reservationId: { type: string, format: uuid }
+        case: { type: string, enum: [early_cancellation, late_cancellation, provider_fault, service_problem] }
+        usedNights: { type: [integer, 'null'] }
+        requestedAmount: { type: [number, 'null'] }
+        reason: { type: string }
+        status: { type: string, enum: [requested, rejected, processing, refunded, failed] }
+        paidAmount: { type: number }
+        refundAmount: { type: number, description: Volta ao Tutor }
+        providerAmount: { type: number, description: Fica com o prestador }
+        platformAmount: { type: number, description: 'Fica com a plataforma (negativo quando ela assume parte do estorno)' }
+        createdAt: { type: string, format: date-time }
+        decidedAt: { type: [string, 'null'], format: date-time }
+        rejectionReason: { type: [string, 'null'] }
+        failureCode: { type: [string, 'null'], description: Motivo da recusa no Stripe }
     PayoutDestination:
       description: PIX (`key`) ou conta do próprio prestador para TED
       oneOf:

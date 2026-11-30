@@ -6,6 +6,8 @@ const DEFAULT_TIMEOUT_MS = 10000;
 
 // Status do PaymentIntent no Stripe → status da nossa transação. O que não está aqui (processing, requires_action) fica pending
 const STATUS = { succeeded: 'approved', requires_payment_method: 'rejected', canceled: 'rejected' };
+// Status do Refund no Stripe → status da transação de estorno (#590). pending e requires_action ficam pending
+export const REFUND_STATUS = { succeeded: 'approved', failed: 'rejected', canceled: 'rejected' };
 
 // Stripe em modo de teste (ADR-016). Único arquivo que importa o SDK: o resto usa getPaymentGateway().
 export class StripeGateway {
@@ -50,6 +52,19 @@ export class StripeGateway {
             if (error.type === 'StripeCardError') {
                 return { gatewayId: error.payment_intent?.id ?? null, status: 'rejected', failureCode: error.code ?? 'card_declined' };
             }
+            throw unavailable(error.type);
+        }
+    }
+
+    // Estorno integral ou parcial de um PaymentIntent aprovado (#590). A mesma chave de idempotência nunca estorna duas
+    // vezes: o Stripe devolve o refund já criado. Devolve { gatewayId, status, failureCode }.
+    async createRefund({ paymentIntentId, amountCents, idempotencyKey, metadata }) {
+        try {
+            const refund = await this.client.refunds.create({ payment_intent: paymentIntentId, amount: amountCents, metadata }, { idempotencyKey });
+            return { gatewayId: refund.id, status: REFUND_STATUS[refund.status] ?? 'pending', failureCode: refund.failure_reason ?? null };
+        } catch (error) {
+            // Pedido recusado pelo Stripe (ex.: valor acima do disponível para estorno): resposta de negócio, sem refund criado
+            if (error.type === 'StripeInvalidRequestError') return { gatewayId: null, status: 'rejected', failureCode: error.code ?? 'invalid_request' };
             throw unavailable(error.type);
         }
     }
