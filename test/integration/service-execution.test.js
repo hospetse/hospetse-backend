@@ -1,39 +1,55 @@
 // A conclusão grava lançamentos imutáveis. Use um schema PostgreSQL descartável.
 import assert from 'node:assert/strict';
-import { after, test } from 'node:test';
+import { after, before, test } from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import axios from 'axios';
 import { exportSPKI, generateKeyPair, SignJWT } from 'jose';
 import { FakeStorage } from '../../src/lib/fake-storage.js';
-import { prisma } from '../../src/lib/prisma.js';
 import { useStorage } from '../../src/lib/storage.js';
 
-try {
-    process.loadEnvFile();
-} catch {
-    // O ambiente de CI pode fornecer as variáveis diretamente.
-}
-if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL de teste é obrigatória');
-
-const { publicKey, privateKey } = await generateKeyPair('RS256');
-process.env.JWT_PUBLIC_KEY = await exportSPKI(publicKey);
+const testDatabaseUrl = process.env.SERVICE_EXECUTION_TEST_DATABASE_URL;
+const localOnly = { skip: !testDatabaseUrl && 'Configure SERVICE_EXECUTION_TEST_DATABASE_URL para executar esta suíte' };
 const storage = new FakeStorage();
-useStorage(storage);
-const { default: app } = await import('../../src/app.js');
-const server = app.listen(0);
-await once(server, 'listening');
-const http = axios.create({ baseURL: `http://localhost:${server.address().port}`, validateStatus: () => true });
+let prisma, privateKey, server, http, owner, tutor, pet, sitter, walker;
 
-after(async () => {
-    server.close();
-    await prisma.$disconnect();
+before(async () => {
+    if (!testDatabaseUrl) return;
+    const url = new URL(testDatabaseUrl);
+    const schemas = url.searchParams.getAll('schema');
+    assert.ok(['postgresql:', 'postgres:'].includes(url.protocol) && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+        && schemas.length === 1 && /^service_execution_572_test_\w+$/.test(schemas[0]),
+    'Use um schema PostgreSQL local descartável com prefixo service_execution_572_test_.');
+    process.env.DATABASE_URL = url.href;
+    ({ prisma } = await import('../../src/lib/prisma.js'));
+    assert.equal(await prisma.user.count(), 0, 'A suíte exige um schema vazio.');
+
+    const keys = await generateKeyPair('RS256');
+    privateKey = keys.privateKey;
+    process.env.JWT_PUBLIC_KEY = await exportSPKI(keys.publicKey);
+    process.env.PAYOUT_FEE_PIX = '0';
+    useStorage(storage);
+    const { default: app } = await import('../../src/app.js');
+    server = app.listen(0);
+    await once(server, 'listening');
+    http = axios.create({ baseURL: `http://localhost:${server.address().port}`, validateStatus: () => true });
+
+    owner = await newUser();
+    tutor = await prisma.tutor.create({ data: { userId: owner.user.id, name: 'Tutor', phone: '11999999999' } });
+    pet = await prisma.pet.create({ data: { tutorId: tutor.id, petName: 'Rex', petSpecies: 'dog' } });
+    sitter = await newCaregiver('pet_sitter');
+    walker = await newCaregiver('pet_walker');
 });
 
-async function newUser() {
+after(async () => {
+    server?.close();
+    await prisma?.$disconnect();
+});
+
+async function newUser(data = {}) {
     const authUserId = randomUUID();
     const user = await prisma.user.create({
-        data: { authUserId, email: `it-execution-${authUserId}@exemplo.com`, name: 'Teste Execução', status: 'active' },
+        data: { authUserId, email: `it-execution-${authUserId}@exemplo.com`, name: 'Teste Execução', status: 'active', ...data },
     });
     const token = await new SignJWT({}).setProtectedHeader({ alg: 'RS256' }).setSubject(authUserId)
         .setIssuer('hospetse-auth-service').setAudience('hospetse-backend').setExpirationTime('5m').sign(privateKey);
@@ -49,11 +65,6 @@ async function newCaregiver(providerType) {
     return { ...caregiver, provider };
 }
 
-const owner = await newUser();
-const tutor = await prisma.tutor.create({ data: { userId: owner.user.id, name: 'Tutor', phone: '11999999999' } });
-const pet = await prisma.pet.create({ data: { tutorId: tutor.id, petName: 'Rex', petSpecies: 'dog' } });
-const sitter = await newCaregiver('pet_sitter');
-const walker = await newCaregiver('pet_walker');
 const address = { zipCode: '01234567', street: 'Rua de Teste', number: '10', complement: null, neighborhood: 'Centro', city: 'São Paulo', state: 'SP' };
 
 function serviceRequest(caregiver, { startsAt = new Date(), ...data } = {}) {
@@ -88,8 +99,9 @@ async function assertNoEffects(id, status) {
     assert.equal([...storage.objects.keys()].filter((key) => key.startsWith(`service-execution/${id}/`)).length, 0);
 }
 
-for (const caregiver of [sitter, walker]) {
-    test(`${caregiver.provider.providerType}: registra cada etapa uma vez, notifica o Tutor e lança o líquido histórico`, async () => {
+for (const type of ['pet_sitter', 'pet_walker']) {
+    test(`${type}: registra cada etapa uma vez, notifica o Tutor e lança o líquido histórico`, localOnly, async () => {
+        const caregiver = type === 'pet_sitter' ? sitter : walker;
         const { id } = await serviceRequest(caregiver);
         const payment = await prisma.paymentTransaction.create({
             data: { serviceRequestId: id, type: 'payment', status: 'approved', value: 100 },
@@ -137,7 +149,16 @@ for (const caregiver of [sitter, walker]) {
     });
 }
 
-test('início e fim recusam evidências ausentes e coordenada multipart malformada', async () => {
+test('outro cuidador não acessa endereço, telefone ou instruções durante a janela válida', localOnly, async () => {
+    const { id } = await serviceRequest(sitter);
+    assert.equal((await http.get(route(id, 'access'), { headers: sitter.headers })).status, 200);
+    const denied = await http.get(route(id, 'access'), { headers: walker.headers });
+    const missing = await http.get(route(randomUUID(), 'access'), { headers: walker.headers });
+    assert.deepEqual([denied.status, denied.data], [404, { code: 'NOT_FOUND', message: 'Solicitação não encontrada' }]);
+    assert.deepEqual([denied.status, denied.data], [missing.status, missing.data]);
+});
+
+test('início e fim recusam evidências ausentes e coordenada multipart malformada', localOnly, async () => {
     const cases = [['start', 'accepted'], ['finish', 'checked_in']];
     for (const [stage, status] of cases) {
         const { id } = await serviceRequest(sitter, { status });
@@ -154,7 +175,7 @@ test('início e fim recusam evidências ausentes e coordenada multipart malforma
     }
 });
 
-test('início recusa contratação não confirmada, fora da data, sem taxa ou de outro cuidador', async () => {
+test('início recusa contratação não confirmada, fora da data, sem taxa ou de outro cuidador', localOnly, async () => {
     for (const [data, headers, status, error] of [
         [{ status: 'awaiting_payment' }, sitter.headers, 409, 'SERVICE_NOT_CONFIRMED'],
         [{ startsAt: new Date(Date.now() + 86400000) }, sitter.headers, 409, 'SERVICE_NOT_ON_DATE'],
@@ -168,7 +189,7 @@ test('início recusa contratação não confirmada, fora da data, sem taxa ou de
     }
 });
 
-test('fim exige início registrado e pagamento aprovado, com rollback dos efeitos quando não há pagamento', async () => {
+test('fim exige início registrado e pagamento aprovado, com rollback dos efeitos quando não há pagamento', localOnly, async () => {
     const { id } = await serviceRequest(sitter);
     const early = await execute(id, 'finish', sitter.headers);
     assert.deepEqual([early.status, early.data.code], [409, 'SERVICE_NOT_IN_PROGRESS']);
@@ -183,4 +204,48 @@ test('fim exige início registrado e pagamento aprovado, com rollback dos efeito
     assert.deepEqual((await notifications(id)).map(({ type }) => type), ['service_started']);
     assert.deepEqual(await entries(id), []);
     assert.deepEqual([...storage.objects.keys()].filter((key) => key.startsWith(`service-execution/${id}/`)), [logs[0].photoUrl]);
+});
+
+test('denúncia de passeio por participante retém o repasse até o arquivamento', localOnly, async () => {
+    const admin = await newUser({ accountType: 'admin' });
+    const finishedAt = new Date(Date.now() - 10 * 86400000);
+    const service = await serviceRequest(walker, {
+        status: 'completed', startsAt: new Date(finishedAt.getTime() - 3600000), platformFeeAmount: 15,
+    });
+    const payment = await prisma.paymentTransaction.create({
+        data: { serviceRequestId: service.id, type: 'payment', status: 'approved', value: 100 },
+    });
+    await prisma.financialEntry.create({ data: {
+        transactionId: payment.id, serviceRequestId: service.id, tutorId: tutor.id, providerId: walker.provider.id,
+        type: 'host_net', amount: 85, status: 'approved', createdAt: finishedAt,
+    } });
+
+    const body = { targetType: 'service_request', targetId: service.id, reason: 'animal_abuse' };
+    const outsider = await http.post('/api/v1/reports', body, { headers: sitter.headers });
+    assert.deepEqual([outsider.status, outsider.data.code], [404, 'NOT_FOUND']);
+    const report = await http.post('/api/v1/reports', body, { headers: owner.headers });
+    assert.equal(report.status, 201);
+    const { occurrence } = await prisma.report.findUniqueOrThrow({ where: { id: report.data.id }, include: { occurrence: true } });
+    assert.deepEqual([occurrence.targetUserId, occurrence.serviceRequestId, occurrence.reservationId], [walker.user.id, service.id, null]);
+    await prisma.occurrence.update({ where: { id: occurrence.id }, data: { createdAt: finishedAt } });
+
+    const queue = await http.get('/api/v1/admin/occurrences', { headers: admin.headers, params: { origin: 'report' } });
+    assert.equal(queue.status, 200);
+    assert.equal(queue.data.items.find((item) => item.id === occurrence.id)?.serviceRequestId, service.id);
+
+    const balance = async () => {
+        const response = await http.get('/api/v1/me/provider/balance', { headers: walker.headers });
+        assert.equal(response.status, 200);
+        const item = response.data.items.find(({ serviceRequestId }) => serviceRequestId === service.id);
+        return [response.data.available, response.data.held, item?.status];
+    };
+    assert.deepEqual(await balance(), [0, 85, 'held']);
+    const payout = await http.post('/api/v1/me/provider/payouts', { amount: 85, method: 'pix', destination: { key: 'teste@exemplo.com' } },
+        { headers: { ...walker.headers, 'Idempotency-Key': randomUUID() } });
+    assert.deepEqual([payout.status, payout.data.code], [409, 'INSUFFICIENT_BALANCE']);
+
+    const archived = await http.post(`/api/v1/admin/occurrences/${occurrence.id}/decision`,
+        { decision: 'archive', reason: 'Improcedente' }, { headers: admin.headers });
+    assert.equal(archived.status, 200);
+    assert.deepEqual(await balance(), [85, 0, 'available']);
 });

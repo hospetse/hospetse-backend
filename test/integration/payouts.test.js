@@ -57,10 +57,10 @@ const tutor = await prisma.tutor.create({ data: { userId: tutorUser.id, name: 'C
 const pet = await prisma.pet.create({ data: { tutorId: tutor.id, petName: 'Rex', petSpecies: 'dog' } });
 const DAY = 86400000;
 
-async function newHost(providerType = 'hotel') {
+async function newHost() {
     const user = await createUser({ name: 'Host' });
     const provider = await prisma.provider.create({
-        data: { userId: user.id, providerType, name: 'Hotelzinho Repasse', validationStatus: 'approved', services: { create: [{ name: 'Diária', price: 100 }] } },
+        data: { userId: user.id, providerType: 'hotel', name: 'Hotelzinho Repasse', validationStatus: 'approved', services: { create: [{ name: 'Diária', price: 100 }] } },
         include: { services: true },
     });
     return { user, provider, headers: await auth(user) };
@@ -117,46 +117,6 @@ test('saldo: liberado depois de 5 dias úteis, pendente antes, retido com ocorr�
     // Arquivada sem ressalva: o valor entra no saldo
     await prisma.occurrence.updateMany({ where: { reservationId: reported.id }, data: { status: 'archived', archiveReason: 'Improcedente', decidedById: admin.id, decidedAt: new Date() } });
     assert.strictEqual((await balance(host)).data.available, 425);
-});
-
-test('denúncia de passeio por participante retém o repasse até o arquivamento', async () => {
-    const walker = await newHost('pet_walker');
-    const finishedAt = new Date(Date.now() - 10 * DAY);
-    const service = await prisma.serviceRequest.create({ data: {
-        tutorId: tutor.id, petId: pet.id, serviceId: walker.provider.services[0].id,
-        status: 'completed', startsAt: new Date(finishedAt.getTime() - 3600000), endsAt: finishedAt,
-        totalValue: 100, platformFeeAmount: 15, serviceAddress: {}, idempotencyKey: randomUUID(),
-    } });
-    const payment = await prisma.paymentTransaction.create({
-        data: { serviceRequestId: service.id, type: 'payment', status: 'approved', value: 100 },
-    });
-    await prisma.financialEntry.create({ data: {
-        transactionId: payment.id, serviceRequestId: service.id, tutorId: tutor.id, providerId: walker.provider.id,
-        type: 'host_net', amount: 85, status: 'approved', createdAt: finishedAt,
-    } });
-
-    const body = { targetType: 'service_request', targetId: service.id, reason: 'animal_abuse' };
-    const outsider = await http.post('/api/v1/reports', body, { headers: (await newHost()).headers });
-    assert.deepStrictEqual([outsider.status, outsider.data.code], [404, 'NOT_FOUND']);
-    const report = await http.post('/api/v1/reports', body, { headers: await auth(tutorUser) });
-    assert.strictEqual(report.status, 201);
-    const { occurrence } = await prisma.report.findUniqueOrThrow({ where: { id: report.data.id }, include: { occurrence: true } });
-    assert.deepStrictEqual([occurrence.targetUserId, occurrence.serviceRequestId, occurrence.reservationId], [walker.user.id, service.id, null]);
-    await prisma.occurrence.update({ where: { id: occurrence.id }, data: { createdAt: finishedAt } });
-
-    const queue = await http.get('/api/v1/admin/occurrences', { headers: adminHeaders, params: { origin: 'report', pageSize: 50 } });
-    assert.strictEqual(queue.status, 200);
-    assert.strictEqual(queue.data.items.find((item) => item.id === occurrence.id)?.serviceRequestId, service.id);
-    const held = await balance(walker);
-    assert.deepStrictEqual([held.data.available, held.data.held, held.data.items[0].status], [0, 85, 'held']);
-    const payout = await request(walker, { amount: 85, method: 'pix', destination: pix });
-    assert.deepStrictEqual([payout.status, payout.data.code], [409, 'INSUFFICIENT_BALANCE']);
-
-    const archived = await http.post(`/api/v1/admin/occurrences/${occurrence.id}/decision`,
-        { decision: 'archive', reason: 'Improcedente' }, { headers: adminHeaders });
-    assert.strictEqual(archived.status, 200);
-    const available = await balance(walker);
-    assert.deepStrictEqual([available.data.available, available.data.held, available.data.items[0].status], [85, 0, 'available']);
 });
 
 test('solicitação: parcial por PIX, comprovante na resposta, destino salvo e saldo descontado; reenvio não duplica', async () => {
