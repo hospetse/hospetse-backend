@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
 import { Prisma } from '@prisma/client';
-import { parseApproveBody, parseRefundQueueQuery, parseRefundRequest, parseRejectBody, refundBlock, splitRefund } from '../src/refunds/refund-policy.js';
+import { isSplitValid, parseApproveBody, parseRefundQueueQuery, parseRefundRequest, parseRejectBody, refundBlock, splitRefund } from '../src/refunds/refund-policy.js';
 
 const d = (value) => new Prisma.Decimal(value);
 const fields = (details) => details.map((detail) => detail.field);
@@ -33,12 +33,49 @@ test('centavos: a divisão sempre soma o valor pago', () => {
     }
 });
 
-test('problema com o serviço concluído: o Administrador decide quanto sai do prestador; sem isso, sai dele até o líquido', () => {
-    const base = { refundCase: 'service_problem', paid: d(300), providerNet: d(255) };
-    assert.deepStrictEqual(asText(splitRefund({ ...base, amount: d(100) })), { refund: '100.00', provider: '155.00', platform: '45.00' });
-    assert.deepStrictEqual(asText(splitRefund({ ...base, amount: d(100), providerDeduction: d(85) })), { refund: '100.00', provider: '170.00', platform: '30.00' });
+test('problema com o serviço concluído (exemplo da PO, #589): R$ 100 em R$ 300 tira R$ 85 da Ana e R$ 15 da plataforma', () => {
+    const base = { refundCase: 'service_problem', paid: d(300), fee: d(45) };
+    assert.deepStrictEqual(asText(splitRefund({ ...base, amount: d(100) })), { refund: '100.00', provider: '170.00', platform: '30.00' });
+    // Com o líquido atual informado (sem correções), o resultado é o mesmo
+    assert.deepStrictEqual(asText(splitRefund({ ...base, amount: d(100), providerNet: d(255) })), { refund: '100.00', provider: '170.00', platform: '30.00' });
+    assert.deepStrictEqual(asText(splitRefund({ ...base, amount: d(150) })), { refund: '150.00', provider: '127.50', platform: '22.50' });
+});
+
+test('problema com o serviço concluído: estorno integral zera os dois lados; parcial nunca deixa a plataforma negativa', () => {
+    const base = { refundCase: 'service_problem', paid: d(300), fee: d(45) };
     assert.deepStrictEqual(asText(splitRefund({ ...base, amount: d(300) })), { refund: '300.00', provider: '0.00', platform: '0.00' });
-    assert.deepStrictEqual(asText(splitRefund({ ...base, amount: d(100), providerDeduction: d(0) })), { refund: '100.00', provider: '255.00', platform: '-55.00' });
+    for (const amount of ['0.01', '1.00', '55.00', '99.99', '100.00', '255.00', '299.99']) {
+        const split = splitRefund({ ...base, amount: d(amount) });
+        assert.ok(isSplitValid(split), amount);
+        assert.ok(split.platform.lte(45) && split.provider.lte(255), `${amount}: nenhum lado fica com mais do que recebeu`);
+    }
+});
+
+test('problema com o serviço concluído: centavos da divisão sempre somam o estorno e o pago', () => {
+    const cases = [['100.00', '15.00', '33.33'], ['123.45', '18.52', '10.01'], ['0.10', '0.02', '0.03'], ['999.99', '150.00', '0.01'], ['300.00', '45.00', '0.07'], ['200.00', '30.00', '199.99']];
+    for (const [paid, fee, amount] of cases) {
+        const split = splitRefund({ refundCase: 'service_problem', paid: d(paid), fee: d(fee), amount: d(amount) });
+        const providerDeduction = d(paid).minus(d(fee)).minus(split.provider);
+        const platformDeduction = d(fee).minus(split.platform);
+        assert.strictEqual(providerDeduction.plus(platformDeduction).toFixed(2), d(amount).toFixed(2), `${paid} ${amount}: o que sai dos dois lados soma o estorno`);
+        assert.strictEqual(split.refund.plus(split.provider).plus(split.platform).toFixed(2), d(paid).toFixed(2), `${paid} ${amount}: a divisão soma o pago`);
+        for (const value of Object.values(split)) assert.strictEqual(value.decimalPlaces() <= 2, true);
+        assert.ok(isSplitValid(split), `${paid} ${amount}`);
+    }
+    // R$ 33,33 em R$ 100 (taxa de 15%): R$ 28,3305 do prestador arredonda para R$ 28,33 e a plataforma fica com o resto, R$ 5,00
+    assert.deepStrictEqual(asText(splitRefund({ refundCase: 'service_problem', paid: d(100), fee: d(15), amount: d('33.33') })), { refund: '33.33', provider: '56.67', platform: '10.00' });
+    // R$ 0,03 em R$ 0,10 (taxa de R$ 0,02): R$ 0,024 do prestador arredonda para R$ 0,02 e R$ 0,01 sai da plataforma
+    assert.deepStrictEqual(asText(splitRefund({ refundCase: 'service_problem', paid: d('0.10'), fee: d('0.02'), amount: d('0.03') })), { refund: '0.03', provider: '0.06', platform: '0.01' });
+});
+
+test('problema com o serviço concluído: líquido corrigido antes do estorno é respeitado ou bloqueia a divisão', () => {
+    const base = { refundCase: 'service_problem', paid: d(300), fee: d(45), amount: d(100) };
+    // Líquido já reduzido para R$ 200: os R$ 85 saem dele, e a plataforma não devolve mais que os R$ 15
+    assert.deepStrictEqual(asText(splitRefund({ ...base, providerNet: d(200) })), { refund: '100.00', provider: '115.00', platform: '85.00' });
+    // Líquido menor que a parte do prestador no estorno: ele ficaria negativo
+    assert.strictEqual(isSplitValid(splitRefund({ ...base, providerNet: d(50) })), false);
+    // Líquido maior que o pago menos a taxa: a plataforma ficaria negativa
+    assert.strictEqual(isSplitValid(splitRefund({ ...base, providerNet: d(290) })), false);
 });
 
 test('caso permitido por estado, 48 h e prazo de 5 dias úteis', () => {
@@ -78,9 +115,11 @@ test('abertura: campos por caso e todos os erros de uma vez', () => {
 });
 
 test('aprovação, recusa e fila', () => {
-    assert.deepStrictEqual(parseApproveBody(undefined).data, { amount: undefined, providerDeduction: undefined });
-    assert.deepStrictEqual(asText(parseApproveBody({ amount: 100, providerDeduction: 0 }).data), { amount: '100.00', providerDeduction: '0.00' });
-    assert.deepStrictEqual(fields(parseApproveBody({ amount: 0, providerDeduction: -1, x: 1 }).details), ['amount', 'providerDeduction', 'x']);
+    assert.deepStrictEqual(parseApproveBody(undefined).data, { amount: undefined });
+    assert.deepStrictEqual(asText(parseApproveBody({ amount: 100 }).data), { amount: '100.00' });
+    // O Administrador não escolhe a divisão (#589): providerDeduction deixou de fazer parte do contrato
+    assert.deepStrictEqual(fields(parseApproveBody({ amount: 100, providerDeduction: 85 }).details), ['providerDeduction']);
+    assert.deepStrictEqual(fields(parseApproveBody({ amount: 0, x: 1 }).details), ['amount', 'x']);
     assert.deepStrictEqual(fields(parseApproveBody('x').details), ['body']);
     assert.deepStrictEqual(parseRejectBody({ reason: ' Fora da política ' }).data, { reason: 'Fora da política' });
     assert.deepStrictEqual(fields(parseRejectBody({}).details), ['reason']);

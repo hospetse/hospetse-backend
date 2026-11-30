@@ -129,15 +129,18 @@ test('mais de 48 h antes: devolve os R$ 300 com a taxa, cancela a contratação 
     assert.deepStrictEqual(await providerEntries(reservation.id), []);
 });
 
-test('problema com o serviço concluído: o Administrador ajusta o valor e decide quanto sai da Ana; o líquido dela é corrigido', async () => {
+test('problema com o serviço concluído: o Administrador ajusta só o valor; a divisão é proporcional e o líquido da Ana é corrigido', async () => {
     const reservation = await paidStay('completed', -100);
     const created = await open(reservation.id, { case: 'service_problem', requestedAmount: 150, reason: 'Pet voltou machucado' });
-    assert.deepStrictEqual([created.data.refundAmount, created.data.providerAmount, created.data.platformAmount], [150, 105, 45], 'padrão: sai tudo da Ana');
+    assert.deepStrictEqual([created.data.refundAmount, created.data.providerAmount, created.data.platformAmount], [150, 127.5, 22.5], 'R$ 150: 85% da Ana e 15% da plataforma');
 
-    const tooMuch = await approve(created.data.id, { amount: 100, providerDeduction: 100.01 });
-    assert.deepStrictEqual([tooMuch.status, tooMuch.data.details.map((detail) => detail.field)], [400, ['providerDeduction']]);
-    const res = await approve(created.data.id, { amount: 100, providerDeduction: 85 });
+    // O Administrador não escolhe quanto sai de cada lado (#589, #592)
+    const chosen = await approve(created.data.id, { amount: 100, providerDeduction: 0 });
+    assert.deepStrictEqual([chosen.status, chosen.data.details.map((detail) => detail.field)], [400, ['providerDeduction']]);
+    // Exemplo da PO: R$ 100 em R$ 300 tira R$ 85 da Ana e R$ 15 da plataforma
+    const res = await approve(created.data.id, { amount: 100 });
     assert.deepStrictEqual([res.data.status, res.data.refundAmount, res.data.providerAmount, res.data.platformAmount], ['refunded', 100, 170, 30]);
+    assert.strictEqual(gateway.calls.at(-1).amountCents, 10000);
     const entries = await providerEntries(reservation.id);
     assert.deepStrictEqual(entries.map((entry) => [entry.type, Number(entry.amount)]), [['host_net', 255], ['correction', -85]]);
     assert.strictEqual((await prisma.reservation.findUniqueOrThrow({ where: { id: reservation.id } })).status, 'completed');
@@ -297,7 +300,7 @@ test('culpa do prestador descoberta depois de concluída: o líquido de R$ 255 �
     assert.strictEqual(correction.reason, `Estorno ${data.id}`);
 });
 
-test('problema com o serviço: total pago zera Ana e plataforma; acima do total recusa; dedução no limite e zero', async () => {
+test('problema com o serviço: total pago zera Ana e plataforma; acima do total recusa; centavos somam o estorno; nenhum lado negativo', async () => {
     const full = await paidStay('completed', -100);
     const { data: all } = await open(full.id, { case: 'service_problem', requestedAmount: 300, reason: 'Maus-tratos' });
     assert.deepStrictEqual([all.refundAmount, all.providerAmount, all.platformAmount], [300, 0, 0]);
@@ -306,13 +309,25 @@ test('problema com o serviço: total pago zera Ana e plataforma; acima do total 
 
     const { data: over } = await open((await paidStay('completed', -100)).id, { case: 'service_problem', requestedAmount: 50, reason: 'x' });
     assert.deepStrictEqual((await approve(over.id, { amount: 300.01 })).data.details.map((detail) => detail.field), ['amount']);
-    const limit = await approve(over.id, { amount: 100, providerDeduction: 100 });
-    assert.deepStrictEqual([limit.data.providerAmount, limit.data.platformAmount], [155, 45]);
+    assert.deepStrictEqual((await approve(over.id, { providerDeduction: 0 })).data.details.map((detail) => detail.field), ['providerDeduction']);
 
-    // A plataforma assume tudo: fica negativa, e o CHECK aceita porque a soma continua igual ao pago
-    const { data: zero } = await open((await paidStay('completed', -100)).id, { case: 'service_problem', requestedAmount: 100, reason: 'x' });
-    const res = await approve(zero.id, { providerDeduction: 0 });
-    assert.deepStrictEqual([res.data.status, res.data.providerAmount, res.data.platformAmount], ['refunded', 255, -55]);
+    // Arredondamento: R$ 33,33 → R$ 28,3305 da Ana vira R$ 28,33 e a plataforma devolve o resto, R$ 5,00
+    const cents = await approve(over.id, { amount: 33.33 });
+    assert.deepStrictEqual([cents.data.status, cents.data.refundAmount, cents.data.providerAmount, cents.data.platformAmount], ['refunded', 33.33, 226.67, 40]);
+    assert.strictEqual(gateway.calls.at(-1).amountCents, 3333);
+    assert.deepStrictEqual(await asPairs(over.reservationId), [['host_net', 255], ['correction', -28.33]]);
+
+    // Líquido da Ana corrigido para cima antes do estorno (R$ 290): a divisão deixaria a plataforma negativa, então bloqueia
+    const raised = await paidStay('completed', -100);
+    const [hostNet] = await providerEntries(raised.id);
+    await prisma.financialEntry.create({
+        data: { transactionId: hostNet.transactionId, reservationId: raised.id, tutorId: tutor.id, providerId: provider.id, type: 'correction', amount: 35, status: 'approved', originalEntryId: hostNet.id, reason: 'Ajuste manual' },
+    });
+    const blocked = await open(raised.id, { case: 'service_problem', requestedAmount: 100, reason: 'x' });
+    assert.deepStrictEqual([blocked.status, blocked.data.code], [409, 'REFUND_SPLIT_UNAVAILABLE']);
+
+    // Nenhuma solicitação deste arquivo terminou com um lado negativo
+    assert.strictEqual(await prisma.refundRequest.count({ where: { OR: [{ providerAmount: { lt: 0 } }, { platformAmount: { lt: 0 } }] } }), 0);
 });
 
 test('idempotência: duas aprovações ao mesmo tempo geram um refund no Stripe, uma transação e um lançamento', async () => {
