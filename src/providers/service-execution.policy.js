@@ -6,8 +6,8 @@ export function parseServiceExecution(body, file, kind) {
     const invalid = (field, message) => details.push({ field, message });
     const location = {};
     for (const [field, value, limit] of [['latitude', latitude, 90], ['longitude', longitude, 180]]) {
-        const coordinate = Number(value);
-        if (typeof value !== 'string' || !/^[+-]?\d+(?:\.\d+)?$/.test(value.trim()) || !Number.isFinite(coordinate) || Math.abs(coordinate) > limit) {
+        const coordinate = typeof value === 'string' && /^[+-]?\d+(?:\.\d+)?$/.test(value.trim()) ? Number(value) : NaN;
+        if (!Number.isFinite(coordinate) || Math.abs(coordinate) > limit) {
             invalid(field, `coordenada obrigatória entre -${limit} e ${limit}`);
         } else location[field] = coordinate;
     }

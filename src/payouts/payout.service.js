@@ -13,6 +13,11 @@ const money = (value) => (value === null || value === undefined ? null : Number(
 // Valores líquidos do prestador, gravados no check-out (host_net, #545), com a ocorrência de cada contratação.
 // shortcut: sem paginação; um prestador com milhares de contratações concluídas pede um saldo consolidado por mês
 async function balanceOf(db, provider, userId, now) {
+    const contractFields = {
+        totalValue: true,
+        platformFeeAmount: true,
+        occurrences: { select: { status: true, targetUserId: true, createdAt: true } },
+    };
     const [entries, payouts] = await Promise.all([
         db.financialEntry.findMany({
             where: { providerId: provider.id, type: 'host_net', status: 'approved' },
@@ -21,10 +26,8 @@ async function balanceOf(db, provider, userId, now) {
                 serviceRequestId: true,
                 amount: true,
                 createdAt: true,
-                serviceRequest: { select: { totalValue: true, platformFeeAmount: true } },
-                reservation: {
-                    select: { totalValue: true, platformFeeAmount: true, occurrences: { select: { status: true, targetUserId: true, createdAt: true } } },
-                },
+                serviceRequest: { select: contractFields },
+                reservation: { select: contractFields },
             },
             orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         }),
@@ -39,7 +42,7 @@ async function balanceOf(db, provider, userId, now) {
             fee: contract.platformFeeAmount,
             net: entry.amount,
             finishedAt: entry.createdAt,
-            ...entryStatus({ finishedAt: entry.createdAt, occurrences: entry.reservation?.occurrences ?? [] }, userId, now),
+            ...entryStatus({ finishedAt: entry.createdAt, occurrences: contract.occurrences }, userId, now),
         };
     });
     return { items, ...summarizeBalance(items, payouts) };

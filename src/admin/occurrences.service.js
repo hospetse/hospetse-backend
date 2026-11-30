@@ -12,6 +12,7 @@ const QUEUE_FIELDS = {
     status: true,
     description: true,
     reservationId: true,
+    serviceRequestId: true,
     dueAt: true,
     archiveReason: true,
     decidedAt: true,

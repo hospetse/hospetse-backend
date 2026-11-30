@@ -15,6 +15,17 @@ async function resolveTarget(user, { targetType, targetId }) {
         return { targetUserId: target.id, reservationId: null };
     }
 
+    if (targetType === 'service_request') {
+        const request = await prisma.serviceRequest.findUnique({
+            where: { id: targetId },
+            select: { tutor: { select: { userId: true } }, service: { select: { provider: { select: { userId: true } } } } },
+        });
+        if (!request) throw notFound();
+        const { tutor, service: { provider } } = request;
+        if (user.id !== tutor.userId && user.id !== provider.userId) throw notFound();
+        return { targetUserId: user.id === tutor.userId ? provider.userId : tutor.userId, serviceRequestId: targetId };
+    }
+
     if (targetType === 'message') {
         const message = await prisma.message.findUnique({
             where: { id: targetId },
@@ -46,7 +57,8 @@ async function resolveTarget(user, { targetType, targetId }) {
 // Denúncia (HSP-PBI-023-TSK-03 #581): cada denúncia abre a própria ocorrência, de origem denúncia, com prazo de
 // análise de 5 dias úteis (RN-16). As duas existem juntas ou nenhuma. O denunciante vem do JWT (user).
 export async function createReportService(user, data) {
-    const { targetUserId, reservationId } = await resolveTarget(user, data);
+    const target = await resolveTarget(user, data);
+    const { targetUserId } = target;
     // A própria conta ou o próprio conteúdo. O CHECK reports_not_self_check garante o mesmo no banco
     if (targetUserId === user.id) {
         throw new AppError('Não é possível denunciar a própria conta ou o próprio conteúdo', 409, 'SELF_REPORT');
@@ -56,7 +68,7 @@ export async function createReportService(user, data) {
     try {
         return await prisma.$transaction(async (tx) => {
             const occurrence = await tx.occurrence.create({
-                data: { origin: 'report', targetUserId, reservationId, dueAt: addBusinessDays(now, ANALYSIS_BUSINESS_DAYS) },
+                data: { origin: 'report', ...target, dueAt: addBusinessDays(now, ANALYSIS_BUSINESS_DAYS) },
                 select: { id: true, status: true, dueAt: true },
             });
             const report = await tx.report.create({

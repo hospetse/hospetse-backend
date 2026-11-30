@@ -362,6 +362,7 @@ model ServiceRequest {
   activityLogs       PetActivityLog[]
   transactions       PaymentTransaction[]
   financialEntries   FinancialEntry[]
+  occurrences        Occurrence[]
 
   @@unique([tutorId, idempotencyKey])
   @@index([serviceId, startsAt])
@@ -653,6 +654,7 @@ model Occurrence {
   status        String       @default("open") @db.VarChar(20)
   targetUserId  String       @map("target_user_id") @db.Uuid
   reservationId String?      @map("reservation_id") @db.Uuid
+  serviceRequestId String?   @map("service_request_id") @db.Uuid
   description   String?
   // Prazo de análise: 5 dias úteis para denúncia (RN-16)
   dueAt         DateTime?    @map("due_at") @db.Timestamptz(3)
@@ -663,11 +665,13 @@ model Occurrence {
   targetUser    User         @relation("OccurrenceTarget", fields: [targetUserId], references: [id])
   decidedBy     User?        @relation("OccurrenceDecidedBy", fields: [decidedById], references: [id], onDelete: Restrict)
   reservation   Reservation? @relation(fields: [reservationId], references: [id], onDelete: SetNull)
+  serviceRequest ServiceRequest? @relation(fields: [serviceRequestId], references: [id], onDelete: SetNull)
   reports       Report[]
   penalties     Penalty[]
 
   @@index([status, origin, createdAt])
   @@index([targetUserId])
+  @@index([serviceRequestId])
   @@map("occurrences")
 }
 

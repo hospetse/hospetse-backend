@@ -1,7 +1,7 @@
 // Regras da denúncia (HSP-PBI-023-TSK-03 #581), sem banco: validação do corpo e prazo de análise.
 
 // Os mesmos valores dos CHECK de reports (#413)
-export const REPORT_TARGET_TYPES = ['user', 'message', 'review'];
+export const REPORT_TARGET_TYPES = ['user', 'message', 'review', 'service_request'];
 // [assunção] Lista proposta no card #581 até a PO fechar: comportamento inadequado, maus-tratos ao pet, fraude e
 // conteúdo impróprio
 export const REPORT_REASONS = ['inappropriate_behavior', 'animal_abuse', 'fraud', 'inappropriate_content'];

@@ -19,11 +19,11 @@ async function executionRequest(db, where, kind, now) {
     } else if (request.status !== 'checked_in') {
         throw new AppError('O serviço precisa estar em andamento para concluir', 409, 'SERVICE_NOT_IN_PROGRESS');
     }
+    if (request.platformFeeAmount === null) throw new AppError('A taxa da plataforma não foi registrada na solicitação', 409, 'PLATFORM_FEE_UNAVAILABLE');
     return request;
 }
 
 async function settleExecution(tx, id, request, providerId) {
-    if (request.platformFeeAmount === null) throw new AppError('A taxa da plataforma não foi registrada na solicitação', 409, 'PLATFORM_FEE_UNAVAILABLE');
     const payment = await tx.paymentTransaction.findFirst({
         where: { serviceRequestId: id, type: 'payment', status: 'approved', value: request.totalValue }, select: { id: true },
     });

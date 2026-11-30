@@ -7,7 +7,9 @@ import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import axios from 'axios';
 import { exportSPKI, generateKeyPair, SignJWT } from 'jose';
+import { FakeStorage } from '../../src/lib/fake-storage.js';
 import { prisma } from '../../src/lib/prisma.js';
+import { useStorage } from '../../src/lib/storage.js';
 
 try {
     process.loadEnvFile();
@@ -20,6 +22,8 @@ if (!process.env.DATABASE_URL) {
 
 const { publicKey, privateKey } = await generateKeyPair('RS256');
 process.env.JWT_PUBLIC_KEY = await exportSPKI(publicKey);
+const storage = new FakeStorage();
+useStorage(storage);
 
 const { default: app } = await import('../../src/app.js');
 const server = app.listen(0);
@@ -34,6 +38,7 @@ after(async () => {
     server.close();
     // Os registros saem junto com a reserva (onDelete: Cascade), antes dos USERs que são autores deles
     await prisma.reservation.deleteMany({ where: { tutorId: { in: tutorIds } } });
+    await prisma.serviceRequest.deleteMany({ where: { tutorId: { in: tutorIds } } });
     await prisma.pet.deleteMany({ where: { tutorId: { in: tutorIds } } });
     await prisma.tutor.deleteMany({ where: { id: { in: tutorIds } } });
     await prisma.service.deleteMany({ where: { providerId: { in: providerIds } } });
@@ -60,11 +65,11 @@ async function newTutor() {
     return { user, tutor, pet, auth };
 }
 
-async function newHost() {
+async function newHost(providerType = 'hotel') {
     const { user, auth } = await newUser();
     const provider = await prisma.provider.create({
         data: {
-            userId: user.id, providerType: 'hotel', name: 'Hotel do João', status: 'active', validationStatus: 'approved',
+            userId: user.id, providerType, name: 'Hotel do João', status: 'active', validationStatus: 'approved',
             services: { create: [{ name: 'Diária', price: 100 }] },
         },
         include: { services: true },
@@ -74,6 +79,35 @@ async function newHost() {
 }
 
 const hour = 60 * 60 * 1000;
+
+test('início de visita rejeita coordenada multipart malformada e taxa histórica ausente sem gravar a etapa', async () => {
+    const caregiver = await newHost('pet_sitter');
+    const owner = await newTutor();
+    const service = await prisma.serviceRequest.create({ data: {
+        tutorId: owner.tutor.id, petId: owner.pet.id, serviceId: caregiver.provider.services[0].id,
+        status: 'accepted', startsAt: new Date(), endsAt: new Date(Date.now() + hour),
+        totalValue: 100, serviceAddress: {}, idempotencyKey: randomUUID(),
+    } });
+    const png = Buffer.from('89504e470d0a1a0a', 'hex');
+    const start = (latitudeField) => {
+        const body = new FormData();
+        body.set(latitudeField, '-23.5');
+        body.set('longitude', '-46.6');
+        body.set('file', new Blob([png], { type: 'image/png' }), 'visita.png');
+        return http.patch(`/api/v1/service-requests/${service.id}/start`, body, caregiver.auth);
+    };
+
+    const malformed = await start('latitude[value]');
+    assert.deepStrictEqual([malformed.status, malformed.data.code], [400, 'VALIDATION_ERROR']);
+    assert.deepStrictEqual(malformed.data.details.map(({ field }) => field), ['latitude']);
+
+    const missingFee = await start('latitude');
+    assert.deepStrictEqual([missingFee.status, missingFee.data.code], [409, 'PLATFORM_FEE_UNAVAILABLE']);
+    assert.strictEqual((await prisma.serviceRequest.findUniqueOrThrow({ where: { id: service.id } })).status, 'accepted');
+    assert.strictEqual(await prisma.petActivityLog.count({ where: { serviceRequestId: service.id } }), 0);
+    assert.strictEqual(await prisma.notification.count({ where: { eventKey: `service_started:${service.id}` } }), 0);
+    assert.strictEqual(storage.objects.size, 0);
+});
 
 // Hospedagem em andamento: check-in há 2 h. data muda o estado ou os medicamentos
 async function stay(host, owner, data = {}) {
