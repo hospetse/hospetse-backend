@@ -87,3 +87,54 @@ test('aprovação, recusa e fila', () => {
     assert.deepStrictEqual(parseRefundQueueQuery({}).filters, { status: 'requested', page: 1, pageSize: 20 });
     assert.deepStrictEqual(fields(parseRefundQueueQuery({ status: 'pending' }).details), ['status']);
 });
+
+// Fronteiras e limites (HSP-PBI-075-TSK-03 #591)
+
+test('centavos: 1 diária, 7 diárias, diária que não divide exato e todas menos uma usadas', () => {
+    const one = { paid: d(100), fee: d(15), nights: 1 };
+    assert.deepStrictEqual(asText(splitRefund({ ...one, refundCase: 'late_cancellation', usedNights: 0 })), { refund: '70.00', provider: '20.00', platform: '10.00' });
+    assert.deepStrictEqual(asText(splitRefund({ ...one, refundCase: 'provider_fault', usedNights: 0 })), { refund: '100.00', provider: '0.00', platform: '0.00' });
+    assert.deepStrictEqual(asText(splitRefund({ paid: d(700), fee: d(105), nights: 7, refundCase: 'late_cancellation', usedNights: 3 })), { refund: '280.00', provider: '335.00', platform: '85.00' });
+    // R$ 100 em 3 diárias: a diária usada é R$ 33,33 e a retenção arredonda sem perder centavo
+    assert.deepStrictEqual(asText(splitRefund({ paid: d(100), fee: d(15), nights: 3, refundCase: 'late_cancellation', usedNights: 1 })), { refund: '46.67', provider: '41.66', platform: '11.67' });
+    assert.deepStrictEqual(asText(splitRefund({ ...stay, refundCase: 'late_cancellation', usedNights: 2 })), { refund: '70.00', provider: '190.00', platform: '40.00' });
+    // 2 de 3 diárias de R$ 100: R$ 66,666 usados arredondam para R$ 66,67 (meio centavo para cima), não R$ 66,66
+    assert.deepStrictEqual(asText(splitRefund({ paid: d(100), fee: d(15), nights: 3, refundCase: 'late_cancellation', usedNights: 2 })), { refund: '23.33', provider: '63.34', platform: '13.33' });
+    assert.deepStrictEqual(asText(splitRefund({ ...stay, refundCase: 'provider_fault', usedNights: 2 })), { refund: '100.00', provider: '170.00', platform: '30.00' });
+});
+
+test('48 h na fronteira: 48 h + 1 ms é antecipado; 48 h exatas e 47 h 59 min são tardios', () => {
+    const now = new Date('2026-11-30T12:00:00.000Z');
+    const startIn = (ms) => ({ status: 'accepted', startDate: new Date(now.getTime() + ms), finishedAt: null, open: false });
+    const H48 = 48 * 3600000;
+    assert.strictEqual(refundBlock(startIn(H48 + 1), 'early_cancellation', now), null);
+    assert.strictEqual(refundBlock(startIn(H48 + 1), 'late_cancellation', now)?.code, 'REFUND_CASE_NOT_ALLOWED');
+    for (const ms of [H48, H48 - 60000, 0, -3600000]) {
+        assert.strictEqual(refundBlock(startIn(ms), 'early_cancellation', now)?.code, 'REFUND_CASE_NOT_ALLOWED', String(ms));
+        assert.strictEqual(refundBlock(startIn(ms), 'late_cancellation', now), null, String(ms));
+    }
+});
+
+test('prazo de 5 dias úteis na fronteira, pulando o fim de semana', () => {
+    // Concluída na sexta 27/11 às 12:00: prazo até a sexta 04/12 às 12:00
+    const reservation = { status: 'completed', startDate: new Date('2026-11-24T12:00:00Z'), finishedAt: new Date('2026-11-27T12:00:00.000Z'), open: false };
+    assert.strictEqual(refundBlock(reservation, 'service_problem', new Date('2026-12-04T12:00:00.000Z')), null);
+    assert.strictEqual(refundBlock(reservation, 'service_problem', new Date('2026-12-04T12:00:00.001Z'))?.code, 'REFUND_DEADLINE_EXPIRED');
+    assert.strictEqual(refundBlock(reservation, 'provider_fault', new Date('2026-12-04T12:00:00.001Z'))?.code, 'REFUND_DEADLINE_EXPIRED');
+    assert.strictEqual(refundBlock({ ...reservation, open: true }, 'service_problem', new Date('2027-06-01T00:00:00Z')), null);
+});
+
+test('abertura: limites do motivo, das diárias e do valor pedido', () => {
+    const late = (patch) => fields(parseRefundRequest({ case: 'late_cancellation', usedNights: 1, reason: 'x', ...patch }).details);
+    assert.deepStrictEqual(late({ reason: 'x'.repeat(500) }), []);
+    assert.deepStrictEqual(late({ reason: `  ${'x'.repeat(500)}  ` }), [], 'o limite conta depois de aparar');
+    assert.deepStrictEqual(late({ reason: 'x'.repeat(501) }), ['reason']);
+    for (const reason of ['', '   ', null, 1]) assert.deepStrictEqual(late({ reason }), ['reason'], JSON.stringify(reason));
+    assert.deepStrictEqual(late({ usedNights: 0 }), []);
+    for (const usedNights of [-1, '1', null, 1.5, NaN, true]) assert.deepStrictEqual(late({ usedNights }), ['usedNights'], String(usedNights));
+
+    const problem = (requestedAmount) => parseRefundRequest({ case: 'service_problem', requestedAmount, reason: 'x' });
+    assert.strictEqual(problem('0.01').data.requestedAmount.toFixed(2), '0.01');
+    assert.strictEqual(problem(99999999.99).data.requestedAmount.toFixed(2), '99999999.99');
+    for (const value of ['0.00', '100000000', '1.001', -1, null, undefined]) assert.deepStrictEqual(fields(problem(value).details), ['requestedAmount'], String(value));
+});
