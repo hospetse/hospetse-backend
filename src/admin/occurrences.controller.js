@@ -20,6 +20,7 @@ function toQueueItem(item) {
         // Prazo de análise vencido (RN-16): só faz sentido enquanto o caso está aberto
         overdue: item.status === 'open' && item.dueAt !== null && item.dueAt < new Date(),
         reservationId: item.reservationId,
+        ...(item.serviceRequestId ? { serviceRequestId: item.serviceRequestId } : {}),
         description: item.description,
         target: item.targetUser,
         reports: item.reports,

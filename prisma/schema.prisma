@@ -349,6 +349,7 @@ model ServiceRequest {
   startsAt           DateTime @map("starts_at") @db.Timestamptz(3)
   endsAt             DateTime @map("ends_at") @db.Timestamptz(3)
   totalValue         Decimal  @map("total_value") @db.Decimal(10, 2)
+  platformFeeAmount  Decimal? @map("platform_fee_amount") @db.Decimal(10, 2)
   serviceAddress     Json     @map("service_address")
   tutorAbsent        Boolean  @default(false) @map("tutor_absent")
   accessInstructions String?  @map("access_instructions")
@@ -361,6 +362,10 @@ model ServiceRequest {
   tutor              Tutor    @relation(fields: [tutorId], references: [id])
   pet                Pet      @relation(fields: [petId], references: [id])
   service            Service  @relation(fields: [serviceId], references: [id])
+  activityLogs       PetActivityLog[]
+  transactions       PaymentTransaction[]
+  financialEntries   FinancialEntry[]
+  occurrences        Occurrence[]
 
   @@unique([tutorId, idempotencyKey])
   @@index([serviceId, startsAt])
@@ -370,19 +375,24 @@ model ServiceRequest {
 
 model PetActivityLog {
   id            String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  reservationId String      @map("reservation_id") @db.Uuid
+  reservationId String?     @map("reservation_id") @db.Uuid
+  serviceRequestId String?  @map("service_request_id") @db.Uuid
   activityType  String      @map("activity_type") @db.VarChar(100)
   description   String?
   photoUrl      String?     @map("photo_url") @db.VarChar(2048)
+  latitude      Float?
+  longitude     Float?
   registeredAt  DateTime    @default(now()) @map("registered_at") @db.Timestamptz(3)
   // Quem registrou (#539). Nulo nos registros anteriores à rotina diária
   authorId      String?     @map("author_id") @db.Uuid
   // Quando a medicação foi dada (#539): só no activity_type medication
   administeredAt DateTime?  @map("administered_at") @db.Timestamptz(3)
-  reservation   Reservation @relation(fields: [reservationId], references: [id], onDelete: Cascade)
+  reservation   Reservation? @relation(fields: [reservationId], references: [id], onDelete: Cascade)
+  serviceRequest ServiceRequest? @relation(fields: [serviceRequestId], references: [id], onDelete: Cascade)
   author        User?       @relation(fields: [authorId], references: [id], onDelete: Restrict)
 
   @@index([reservationId, registeredAt])
+  @@index([serviceRequestId, registeredAt])
   @@map("pet_activity_logs")
 }
 
@@ -435,6 +445,7 @@ model PaymentMethod {
 model PaymentTransaction {
   id               String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   reservationId    String?          @map("reservation_id") @db.Uuid
+  serviceRequestId String?          @map("service_request_id") @db.Uuid
   providerId       String?          @map("provider_id") @db.Uuid
   type             String           @db.VarChar(20)
   status           String           @default("pending") @db.VarChar(20)
@@ -448,6 +459,7 @@ model PaymentTransaction {
   failureCode      String?          @map("failure_code") @db.VarChar(100)
   createdDate      DateTime         @default(now()) @map("created_date") @db.Timestamptz(3)
   reservation      Reservation?     @relation(fields: [reservationId], references: [id])
+  serviceRequest   ServiceRequest?  @relation(fields: [serviceRequestId], references: [id], onDelete: Restrict)
   provider         Provider?        @relation(fields: [providerId], references: [id])
   paymentMethod    PaymentMethod?   @relation(fields: [paymentMethodId], references: [id])
   financialEntries FinancialEntry[]
@@ -457,6 +469,7 @@ model PaymentTransaction {
   // Também existe o índice único parcial payment_transactions_active_payment_idx (só em SQL, migration #527):
   // ao gerar uma migration nova, conferir que ela não traz DROP INDEX desse índice
   @@unique([reservationId, idempotencyKey])
+  @@unique([serviceRequestId, idempotencyKey])
   @@index([reservationId])
   @@index([providerId])
   @@index([paymentMethodId])
@@ -478,7 +491,8 @@ model PaymentEvent {
 model FinancialEntry {
   id              String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   transactionId   String             @map("transaction_id") @db.Uuid
-  reservationId   String             @map("reservation_id") @db.Uuid
+  reservationId   String?            @map("reservation_id") @db.Uuid
+  serviceRequestId String?           @map("service_request_id") @db.Uuid
   tutorId         String             @map("tutor_id") @db.Uuid
   providerId      String             @map("provider_id") @db.Uuid
   // payment, host_net, correction ou refund (#590)
@@ -490,12 +504,14 @@ model FinancialEntry {
   reason          String?            @db.VarChar(500)
   createdAt       DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
   transaction     PaymentTransaction @relation(fields: [transactionId], references: [id], onDelete: Restrict)
-  reservation     Reservation        @relation(fields: [reservationId], references: [id], onDelete: Restrict)
+  reservation     Reservation?       @relation(fields: [reservationId], references: [id], onDelete: Restrict)
+  serviceRequest   ServiceRequest?    @relation(fields: [serviceRequestId], references: [id], onDelete: Restrict)
   originalEntry   FinancialEntry?    @relation("EntryCorrection", fields: [originalEntryId], references: [id], onDelete: Restrict)
   corrections     FinancialEntry[]   @relation("EntryCorrection")
 
   @@index([transactionId])
   @@index([reservationId])
+  @@index([serviceRequestId])
   @@index([originalEntryId])
   @@map("financial_entries")
 }
@@ -642,6 +658,7 @@ model Occurrence {
   status        String       @default("open") @db.VarChar(20)
   targetUserId  String       @map("target_user_id") @db.Uuid
   reservationId String?      @map("reservation_id") @db.Uuid
+  serviceRequestId String?   @map("service_request_id") @db.Uuid
   description   String?
   // Prazo de análise: 5 dias úteis para denúncia (RN-16)
   dueAt         DateTime?    @map("due_at") @db.Timestamptz(3)
@@ -652,11 +669,13 @@ model Occurrence {
   targetUser    User         @relation("OccurrenceTarget", fields: [targetUserId], references: [id])
   decidedBy     User?        @relation("OccurrenceDecidedBy", fields: [decidedById], references: [id], onDelete: Restrict)
   reservation   Reservation? @relation(fields: [reservationId], references: [id], onDelete: SetNull)
+  serviceRequest ServiceRequest? @relation(fields: [serviceRequestId], references: [id], onDelete: SetNull)
   reports       Report[]
   penalties     Penalty[]
 
   @@index([status, origin, createdAt])
   @@index([targetUserId])
+  @@index([serviceRequestId])
   @@map("occurrences")
 }
 

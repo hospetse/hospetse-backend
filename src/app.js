@@ -21,7 +21,8 @@ import { uploadFile } from './middlewares/upload-file.js';
 import { searchHostsController } from './hosts/host-search.controller.js';
 import { getCareAvailabilityController, saveCareAvailabilityController, searchCareProvidersController } from './providers/care-availability.controller.js';
 import { careDetailsController } from './providers/care-details.controller.js';
-import { createServiceRequestController, decideServiceRequestController, listReceivedServiceRequestsController } from './providers/service-request.controller.js';
+import { createServiceRequestController, decideServiceRequestController, listReceivedServiceRequestsController,
+    startServiceRequestController, finishServiceRequestController, getServiceRequestAccessController } from './providers/service-request.controller.js';
 import { blockPeriodController, getAgendaController, unblockDayController } from './hosts/agenda.controller.js';
 import { requireCanContract } from './middlewares/can-contract.js';
 import { requireAdmin } from './middlewares/admin-only.js';
@@ -97,6 +98,9 @@ app.use('/api/v1', (req, res, next) =>
 
 // A decisão é do cuidador autenticado. A guarda de contratação abaixo é para o Tutor.
 app.post('/api/v1/service-requests/:id/decision', express.json(), decideServiceRequestController);
+app.patch('/api/v1/service-requests/:id/start', uploadFile('photo', 3), startServiceRequestController);
+app.patch('/api/v1/service-requests/:id/finish', uploadFile('photo', 3), finishServiceRequestController);
+app.get('/api/v1/service-requests/:id/access', getServiceRequestAccessController);
 
 // Contratação protegida por padrão (TSK-05 #263): todo POST sob estes caminhos exige conta e perfil aptos.
 // Só o POST: consultar ou cancelar o que já existe continua liberado para quem não pode mais contratar.

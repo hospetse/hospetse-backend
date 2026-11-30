@@ -1,10 +1,10 @@
-import { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma.js';
 import { AppError } from '../lib/app-error.js';
 import { assertCanContract } from '../users/profile-policy.js';
 import { ELIGIBLE_HOST } from '../hosts/host-policy.js';
 import { assertNotBlocked, assertPetFree, assertVacancy } from './availability.js';
 import { notify } from '../notifications/notification.service.js';
+import { platformFeeFor } from '../payments/platform-fee.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -77,11 +77,7 @@ export async function createReservationService(user, tutor, data) {
 
     const nights = Math.round((data.endDate - data.startDate) / DAY_MS);
     const totalValue = service.price.mul(nights);
-    const feePercent = process.env.RESERVATION_PLATFORM_FEE_PERCENT ?? '15';
-    if (!/^\d{1,3}(?:\.\d{1,2})?$/.test(feePercent) || Number(feePercent) > 100) {
-        throw new Error('RESERVATION_PLATFORM_FEE_PERCENT deve ser um percentual entre 0 e 100, com até duas casas decimais');
-    }
-    const platformFeeAmount = totalValue.mul(feePercent).div(100).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    const platformFeeAmount = platformFeeFor(totalValue);
 
     try {
         return await prisma.$transaction(async (tx) => {

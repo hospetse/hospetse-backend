@@ -611,7 +611,7 @@ O serviço confere o pet ativo do Tutor, a compatibilidade, a aprovação do pre
 | `409` | `PERIOD_UNAVAILABLE` / `PET_ALREADY_BOOKED` / `IDEMPOTENCY_KEY_REUSED` | Horário indisponível, pet ocupado ou chave de outra intenção |
 | `500` | `INTERNAL_ERROR` | Falha inesperada |
 
-O pagamento da solicitação com ID próprio depende da integração com o fluxo de pagamento.
+O Tutor paga com o ID da solicitação em `POST /api/v1/contracts/{id}/payment`. O webhook confirma a solicitação. A taxa segue `RESERVATION_PLATFORM_FEE_PERCENT` (padrão 15%) e é gravada em reais quando a solicitação é criada. Alterar a configuração só afeta novas contratações.
 
 ## Solicitações recebidas e decisão de visita ou passeio (#567)
 
@@ -633,6 +633,27 @@ O aceite revalida o intervalo registrado, muda para `awaiting_payment` e bloquei
 **Pendências**
 
 - \[provisório\] O prazo de cancelamento automático por falta de resposta aguarda decisão da RN-02 no PBI #197.
+
+## Início, fim e acesso de visita ou passeio (#570)
+
+- `PATCH /api/v1/service-requests/{id}/start` muda `accepted` para `checked_in` na data do atendimento em `America/Sao_Paulo` e exige a taxa histórica registrada.
+- `PATCH /api/v1/service-requests/{id}/finish` muda `checked_in` para `completed`. Com pagamento aprovado pelo valor original e taxa registrada, grava o líquido (`totalValue − platformFeeAmount`) e inclui o lançamento no saldo do prestador.
+- As duas rotas recebem `multipart/form-data`, com `file` (foto JPEG, PNG ou WebP até 5 MB), `latitude` e `longitude`. O fim também aceita `observations` com até 1000 caracteres. O cuidador deve estar ativo, aprovado e ser o destinatário da solicitação. O retorno inclui `id`, `status` e `recordedAt`.
+- `GET /api/v1/service-requests/{id}/access` entrega endereço, telefone e instruções ao cuidador destinatário na data do serviço, enquanto o estado é `accepted` ou `checked_in`. A resposta não fica em cache. Após a conclusão, a rota retorna `404`.
+- A transição, o registro em `pet_activity_logs` e a notificação são gravados juntos. Cada solicitação tem no máximo um registro `start` e um `end`. Na conclusão, o lançamento financeiro participa da mesma transação. As fotos são privadas, e o Tutor consulta as evidências da própria contratação, incluindo coordenadas e URL temporária, em `GET /api/v1/contracts/{id}/timeline`.
+
+| Status | `code` | Caso |
+| --- | --- | --- |
+| `200` | — | Etapa registrada ou dados de acesso liberados |
+| `400` | `VALIDATION_ERROR` | Foto, localização, observações ou campo inválido |
+| `401` | `TOKEN_INVALID` | JWT ausente ou inválido |
+| `403` | `PROVIDER_NOT_APPROVED` | Cuidador inativo ou não aprovado |
+| `404` | `NOT_FOUND` / `USER_NOT_FOUND` | Solicitação ou usuário indisponível |
+| `409` | `SERVICE_NOT_CONFIRMED` / `SERVICE_NOT_ON_DATE` / `SERVICE_NOT_IN_PROGRESS` / `SERVICE_EXECUTION_CONFLICT` | Estado, data ou transição concorrente |
+| `409` | `PLATFORM_FEE_UNAVAILABLE` / `APPROVED_PAYMENT_REQUIRED` | Taxa histórica ausente no início ou fim, ou pagamento não aprovado pelo valor original no fim |
+| `500` / `503` | `INTERNAL_ERROR` / `STORAGE_UNAVAILABLE` | Falha inesperada ou armazenamento indisponível |
+
+`[provisório, #570]` Solicitações de visita ou passeio anteriores à migration podem ter taxa ausente. O pagamento novo e a conclusão recusam esses casos até que seja definida uma regra retroativa para o valor histórico. Trajeto do passeio e checklist de encerramento ficam fora do PBI #208.
 
 ## Solicitação de hospedagem: `POST /api/v1/reservations`
 
@@ -797,6 +818,7 @@ Regras da PO na #585. Valem para hospedagem, visita e passeio.
 
 - **Saldo:** cada contratação concluída entra com o valor líquido gravado no check-out (`host_net` em `financial_entries`: total menos a taxa registrada na solicitação). O valor fica `pending` por 5 dias úteis depois da finalização (segunda a sexta, sem feriados, o mesmo `addBusinessDays` das denúncias) e depois fica `available`.
 - **Retenção:** se uma denúncia ou ocorrência sobre a contratação foi aberta antes da liberação, o valor fica `held` enquanto ela está aberta ou se ela foi penalizada contra o próprio prestador. Arquivada, ou com penalidade só do Tutor, libera.
+- **Denúncia de visita ou passeio:** o Tutor ou cuidador da solicitação pode denunciar a outra parte via `POST /api/v1/reports` com `targetType: service_request` e `targetId` igual ao ID da solicitação. A ocorrência aparece na fila administrativa com `serviceRequestId` e segue a mesma regra de retenção das reservas.
 - **Repasse:** o prestador pede o total ou parte do disponível por PIX ou TED (`POST /api/v1/me/provider/payouts`, com `Idempotency-Key`). A taxa de transferência é descontada dele e aparece em `GET /api/v1/me/provider/balance` antes da confirmação. O destino informado fica salvo por forma para o próximo pedido. A TED vai sempre para conta do próprio prestador.
 - **Processamento manual:** o Administrador vê a fila em `GET /api/v1/admin/payouts`, faz a transferência fora do sistema e registra valor, data, forma, identificador e comprovante em `POST /api/v1/admin/payouts/{id}/pay` (multipart, campo `file`). Se houver impeditivo ou falha, registra em `/fail` com o motivo. O valor continua reservado, fora do saldo disponível, até o Administrador tratar o caso e registrar o pagamento em `/pay` (DA-12, RF-FIN-04). Os dois avisam o prestador (`payout_paid` e `payout_failed`) e gravam auditoria.
 

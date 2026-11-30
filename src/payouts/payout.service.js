@@ -14,38 +14,43 @@ const money = (value) => (value === null || value === undefined ? null : Number(
 // e o estorno de cada contratação.
 // shortcut: sem paginação; um prestador com milhares de contratações concluídas pede um saldo consolidado por mês
 async function balanceOf(db, provider, userId, now) {
+    const contractFields = {
+        totalValue: true,
+        platformFeeAmount: true,
+        occurrences: { select: { status: true, targetUserId: true, createdAt: true } },
+    };
     const [entries, payouts] = await Promise.all([
         db.financialEntry.findMany({
             where: { providerId: provider.id, type: 'host_net', status: 'approved' },
             select: {
                 reservationId: true,
+                serviceRequestId: true,
                 amount: true,
                 createdAt: true,
                 corrections: { where: { status: 'approved' }, select: { amount: true } },
-                reservation: {
-                    select: {
-                        totalValue: true, platformFeeAmount: true,
-                        occurrences: { select: { status: true, targetUserId: true, createdAt: true } },
-                        refundRequest: { select: { status: true } },
-                    },
-                },
+                serviceRequest: { select: contractFields },
+                reservation: { select: { ...contractFields, refundRequest: { select: { status: true } } } },
             },
             orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         }),
         db.payoutRequest.findMany({ where: { providerId: provider.id }, select: { status: true, amount: true } }),
     ]);
-    const items = entries.map((entry) => ({
-        reservationId: entry.reservationId,
-        gross: entry.reservation.totalValue,
-        fee: entry.reservation.platformFeeAmount,
-        net: entry.corrections.reduce((total, correction) => total.plus(correction.amount), entry.amount),
-        finishedAt: entry.createdAt,
-        ...entryStatus({
+    const items = entries.map((entry) => {
+        const contract = entry.reservation ?? entry.serviceRequest;
+        return {
+            reservationId: entry.reservationId,
+            ...(entry.serviceRequestId ? { serviceRequestId: entry.serviceRequestId } : {}),
+            gross: contract.totalValue,
+            fee: contract.platformFeeAmount,
+            net: entry.corrections.reduce((total, correction) => total.plus(correction.amount), entry.amount),
             finishedAt: entry.createdAt,
-            occurrences: entry.reservation.occurrences,
-            refundPending: ['requested', 'processing'].includes(entry.reservation.refundRequest?.status),
-        }, userId, now),
-    }));
+            ...entryStatus({
+                finishedAt: entry.createdAt,
+                occurrences: contract.occurrences,
+                refundPending: ['requested', 'processing'].includes(entry.reservation?.refundRequest?.status),
+            }, userId, now),
+        };
+    });
     return { items, ...summarizeBalance(items, payouts) };
 }
 
@@ -83,6 +88,7 @@ export async function getBalanceService(user, now = new Date()) {
         destinations: saved.payoutDestination ?? {},
         items: balance.items.map((item) => ({
             reservationId: item.reservationId,
+            ...(item.serviceRequestId ? { serviceRequestId: item.serviceRequestId } : {}),
             gross: money(item.gross),
             platformFee: money(item.fee),
             net: money(item.net),

@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { AppError } from '../lib/app-error.js';
 import { prisma } from '../lib/prisma.js';
 import { notify } from '../notifications/notification.service.js';
+import { platformFeeFor } from '../payments/platform-fee.js';
 import { OCCUPYING, overlaps } from '../reservations/availability.js';
 import { accepts } from '../reservations/create-reservation.service.js';
 import { assertCanContract } from '../users/profile-policy.js';
@@ -127,6 +128,7 @@ export async function createServiceRequest(user, tutor, data) {
             const request = await tx.serviceRequest.create({ data: {
                 serviceId, petId, idempotencyKey, serviceAddress, tutorAbsent, accessInstructions, medications,
                 tutorId: tutor.id, startsAt: period.startsAt, endsAt: period.endsAt, totalValue: service.price,
+                platformFeeAmount: platformFeeFor(service.price),
             }, select: REQUEST_FIELDS });
             await notify(tx, {
                 type: 'reservation_requested', recipients: [service.provider.userId], eventKey: `reservation_requested:${request.id}`,
