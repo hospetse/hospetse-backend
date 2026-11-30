@@ -398,6 +398,20 @@ Rota usada pela tela "Completar perfil" do app (Task #275, HSP-PBI-002-TSK-04). 
 - \[assunção\] Formato do telefone e do CEP: alinhar com o mobile.
 - Telefone como campo obrigatório do perfil completo: decisão do time, a validar com a PO (a #272 foi removida).
 
+## Detalhes públicos do cuidador: `GET /api/v1/providers/{id}`
+
+A #583 consulta um Pet Sitter ou Pet Walker ativo e aprovado pelo ID. Qualquer usuário autenticado pode consultar o perfil público. A resposta traz `id`, `providerType`, `name`, `pictureUrl`, `serviceCity`, `serviceNeighborhoods`, `serviceId`, `price`, `administersMedication` e `durationWalk`, em minutos para Walker. A foto do bucket é devolvida como URL temporária. Contato, documentos e endereço completo ficam privados.
+
+O preço e o `serviceId` vêm do serviço ativo de menor ID e ficam `null` se o prestador ainda não tiver serviço ativo. `[assunção, #583]` Os horários continuam na busca `GET /api/v1/providers/search`; a #564 revalida a disponibilidade quando o Tutor envia a solicitação.
+
+| Status | `code` | Caso |
+| --- | --- | --- |
+| `200` | — | Perfil público do cuidador |
+| `401` | `TOKEN_INVALID` | JWT ausente ou inválido |
+| `404` | `NOT_FOUND` | UUID inválido, cuidador inexistente ou inelegível, inclusive hotel |
+| `404` | `USER_NOT_FOUND` | Usuário do JWT não encontrado |
+| `500` | `INTERNAL_ERROR` | Falha inesperada |
+
 ## Detalhes públicos do Host: `GET /api/v1/hosts/{id}`
 
 Rota usada pelo Tutor para ver um Host antes de solicitar (Task #479, HSP-PBI-031-TSK-01).

@@ -20,6 +20,7 @@ import { addCareDocumentController, addCarePhotoController, addHostDocumentContr
 import { uploadFile } from './middlewares/upload-file.js';
 import { searchHostsController } from './hosts/host-search.controller.js';
 import { getCareAvailabilityController, saveCareAvailabilityController, searchCareProvidersController } from './providers/care-availability.controller.js';
+import { careDetailsController } from './providers/care-details.controller.js';
 import { createServiceRequestController, decideServiceRequestController, listReceivedServiceRequestsController } from './providers/service-request.controller.js';
 import { blockPeriodController, getAgendaController, unblockDayController } from './hosts/agenda.controller.js';
 import { requireCanContract } from './middlewares/can-contract.js';
@@ -150,6 +151,7 @@ app.put('/api/v1/me/tutor-profile', express.json(), tutorProfileController);
 app.get('/api/v1/hosts/search', searchHostsController);
 app.get('/api/v1/providers/search', searchCareProvidersController);
 app.get('/api/v1/providers/me/requests', listReceivedServiceRequestsController);
+app.get('/api/v1/providers/:id', careDetailsController);
 // Detalhes públicos do Host (HSP-PBI-031-TSK-01 #479). Ordem: JWT do usuário → controller (GET, sem body).
 app.get('/api/v1/hosts/:id', hostDetailsController);
 
