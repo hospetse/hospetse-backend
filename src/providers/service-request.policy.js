@@ -1,5 +1,6 @@
 import { addressProblems, normalizeAddress } from '../lib/address.js';
 import { isRealDate } from '../lib/date.js';
+import { checkQueryFields, parsePagination } from '../lib/query.js';
 import { TIME } from './care-availability.policy.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -7,6 +8,39 @@ const IDEMPOTENCY_KEY = /^[\w-]{1,100}$/;
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isTime = (value) => typeof value === 'string' && TIME.test(value);
 const isText = (value, max) => typeof value === 'string' && value.trim().length > 0 && value.trim().length <= max;
+
+export const isServiceRequestId = (id) => typeof id === 'string' && UUID.test(id);
+
+export function parseReceivedServiceRequests(query) {
+    const details = [];
+    const invalid = (field, message) => details.push({ field, message });
+    checkQueryFields(query, ['page', 'pageSize'], invalid);
+    const pagination = parsePagination(query, invalid);
+    const { page, pageSize } = pagination;
+    const validSize = !details.some(({ field }) => field === 'pageSize');
+    if (Number.isInteger(page) && (page > Number.MAX_SAFE_INTEGER
+        || (validSize && (page - 1) * pageSize > Number.MAX_SAFE_INTEGER))) {
+        invalid('page', 'página fora do intervalo suportado');
+    }
+    return { details, pagination };
+}
+
+export function parseServiceRequestDecision(body) {
+    const { decision, reason, confirmsMedicationResponsibility, ...extra } = isObject(body) ? body : {};
+    const details = [];
+    const invalid = (field, message) => details.push({ field, message });
+    if (decision !== 'accept' && decision !== 'reject') invalid('decision', 'informe accept ou reject');
+    if (decision === 'reject') {
+        if (!isText(reason, 500) || reason.includes('\u0000')) invalid('reason', 'texto obrigatório de 1 a 500 caracteres válidos');
+    } else if (reason !== undefined) invalid('reason', 'permitido apenas na recusa');
+    if (confirmsMedicationResponsibility !== undefined) {
+        if (decision !== 'accept') invalid('confirmsMedicationResponsibility', 'permitido apenas no aceite');
+        else if (typeof confirmsMedicationResponsibility !== 'boolean') invalid('confirmsMedicationResponsibility', 'booleano obrigatório');
+    }
+    for (const field of Object.keys(extra)) invalid(field, 'não faz parte do contrato');
+    if (details.length) return { details };
+    return { details, data: { decision, reason: reason?.trim(), confirmsMedicationResponsibility } };
+}
 
 function medicationProblems(medications, invalid) {
     if (!Array.isArray(medications) || medications.length > 20) {
