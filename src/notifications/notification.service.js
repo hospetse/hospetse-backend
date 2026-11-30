@@ -27,6 +27,8 @@ export const NOTIFICATION_TYPES = [
     // Repasse registrado como pago ou com falha pelo Administrador (#586)
     'payout_paid',
     'payout_failed',
+    // Estorno confirmado pelo Stripe, para o Tutor (#590)
+    'refund_approved',
 ];
 
 // A tela que a notificação abre no App (#555)

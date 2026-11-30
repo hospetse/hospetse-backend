@@ -1,10 +1,24 @@
 import { prisma } from '../lib/prisma.js';
 import { recordPaymentEntry } from './financial-entries.service.js';
 import { notify } from '../notifications/notification.service.js';
+import { settleRefund } from '../refunds/refund.service.js';
+import { REFUND_STATUS } from './stripe-gateway.js';
 
 // Eventos do Stripe tratados na Sprint 8 e o status que levam à transação. Os outros são registrados e ignorados
 const HANDLED = { 'payment_intent.succeeded': 'approved', 'payment_intent.payment_failed': 'rejected' };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const REFUND_EVENTS = ['refund.created', 'refund.updated', 'refund.failed'];
+
+// Transação de estorno pelo id do Refund ou pelo transactionId que a aprovação mandou no metadata (#590)
+async function handleRefundEvent(tx, refund) {
+    const transactionId = UUID.test(refund.metadata?.transactionId ?? '') ? refund.metadata.transactionId : undefined;
+    const found = await tx.paymentTransaction.findFirst({
+        where: { type: 'refund', OR: [{ gatewayPaymentId: refund.id }, ...(transactionId ? [{ id: transactionId }] : [])] },
+        select: { id: true },
+    });
+    if (!found) return 'unknown';
+    return settleRefund(tx, found.id, { status: REFUND_STATUS[refund.status] ?? 'pending', gatewayId: refund.id, failureCode: refund.failure_reason ?? null });
+}
 
 // Retorno do gateway (HSP-PBI-073-TSK-02 #528). O evento já chega com a assinatura conferida. Tudo numa transação de banco.
 // Cada efeito é idempotente por conta própria, porque a resposta do Stripe à #527 pode ter decidido a transação antes do webhook:
@@ -14,6 +28,9 @@ export function handlePaymentEventService(event) {
         // 1. Aviso repetido: o Stripe reenvia o mesmo evt_. A PK descarta sem erro, e nada mais acontece
         const { count: isNew } = await tx.paymentEvent.createMany({ data: { id: event.id, type: event.type }, skipDuplicates: true });
         if (!isNew) return 'duplicate';
+
+        // Estorno (#590): o objeto é um Refund (re_...). Status final decide; pending espera o próximo aviso
+        if (REFUND_EVENTS.includes(event.type)) return handleRefundEvent(tx, event.data.object);
 
         const status = HANDLED[event.type];
         if (!status) return 'ignored';
