@@ -46,15 +46,12 @@ export function refundBlock({ status, startDate, finishedAt, open }, refundCase,
 // Divisão do valor pago (#589). nights e usedNights inteiros; fee é a taxa em reais gravada na solicitação.
 // Exemplo da PO: R$ 300 por 3 diárias, taxa de R$ 45, desistência depois da primeira noite → Tutor R$ 140, prestador
 // R$ 125 (85 da diária + 40 da retenção), plataforma R$ 35 (15 + 20).
-// service_problem: o valor é o pedido (até o total pago), e providerDeduction é quanto sai do líquido atual do prestador
-// (providerNet), decidido pelo Administrador; sem ele, sai tudo do prestador até o líquido dele. O resto fica na plataforma.
-export function splitRefund({ refundCase, paid, fee, nights, usedNights, amount, providerDeduction, providerNet }) {
+// service_problem: o Administrador informa só o valor (até o total pago) e não escolhe a divisão (#589, #592). O valor sai
+// de cada lado na proporção que prestador e plataforma receberam na contratação: em R$ 300 com taxa de R$ 45, um estorno de
+// R$ 100 tira R$ 85 do prestador e R$ 15 da plataforma. Ver serviceProblemSplit.
+export function splitRefund({ refundCase, paid, fee, nights, usedNights, amount, providerNet }) {
     if (refundCase === 'early_cancellation') return { refund: paid, provider: ZERO, platform: ZERO };
-    if (refundCase === 'service_problem') {
-        const deduction = providerDeduction ?? Prisma.Decimal.min(amount, providerNet);
-        const provider = providerNet.minus(deduction);
-        return { refund: amount, provider, platform: paid.minus(amount).minus(provider) };
-    }
+    if (refundCase === 'service_problem') return serviceProblemSplit({ paid, fee, amount, providerNet });
     const used = cents(paid.mul(usedNights).div(nights));
     const platformUsed = cents(fee.mul(usedNights).div(nights));
     const providerUsed = used.minus(platformUsed);
@@ -64,6 +61,21 @@ export function splitRefund({ refundCase, paid, fee, nights, usedNights, amount,
     const providerRetention = cents(unused.mul(RETENTION_PROVIDER));
     return { refund: unused.minus(retention), provider: providerUsed.plus(providerRetention), platform: platformUsed.plus(retention.minus(providerRetention)) };
 }
+
+// Problema com o serviço concluído (#589): a parte do prestador é arredondada e a da plataforma é o resto, para que os
+// centavos sempre somem o valor do estorno. Cada parte fica limitada ao que o lado recebeu na contratação (prestador: o
+// pago menos a taxa; plataforma: a taxa). providerNet é o líquido atual do prestador (o host_net do check-out mais as
+// correções); sem correções, é o pago menos a taxa. Se uma correção anterior deixou o líquido menor que a parte dele, ou
+// maior a ponto de a plataforma ficar negativa, o resultado sai negativo e o service bloqueia (REFUND_SPLIT_UNAVAILABLE).
+export function serviceProblemSplit({ paid, fee, amount, providerNet = paid.minus(fee) }) {
+    const proportional = cents(amount.mul(paid.minus(fee)).div(paid));
+    const platformDeduction = Prisma.Decimal.min(fee, Prisma.Decimal.max(ZERO, amount.minus(proportional)));
+    const provider = providerNet.minus(amount.minus(platformDeduction));
+    return { refund: amount, provider, platform: paid.minus(amount).minus(provider) };
+}
+
+// Nenhum lado devolve mais do que recebeu ou vai receber na contratação (#589)
+export const isSplitValid = (split) => !split.provider.isNegative() && !split.platform.isNegative();
 
 const isText = (value, max) => typeof value === 'string' && value.trim() !== '' && value.trim().length <= max;
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -93,19 +105,18 @@ export function parseRefundRequest(body) {
 }
 
 // Aprovação (POST /api/v1/admin/refunds/:id/approve). Só no problema com o serviço concluído o Administrador ajusta o
-// valor e decide quanto sai do prestador; nos outros casos o body é vazio e vale o cálculo da abertura.
+// valor; a divisão entre prestador e plataforma é sempre calculada (#589). Nos outros casos o body é vazio e vale o
+// cálculo da abertura.
 export function parseApproveBody(body) {
     const details = [];
     const invalid = (field, message) => details.push({ field, message });
-    const { amount, providerDeduction, ...extra } = isObject(body) ? body : {};
+    const { amount, ...extra } = isObject(body) ? body : {};
     if (body !== undefined && body !== null && !isObject(body)) invalid('body', 'objeto JSON');
     const value = amount === undefined ? undefined : parseMoney(amount);
     if (value === null || value?.lte(0)) invalid('amount', 'valor em reais maior que zero, com até duas casas');
-    const deduction = providerDeduction === undefined ? undefined : parseMoney(providerDeduction);
-    if (deduction === null) invalid('providerDeduction', 'valor em reais a partir de zero, com até duas casas');
     for (const field of Object.keys(extra)) invalid(field, 'não faz parte do contrato');
     if (details.length) return { details };
-    return { details, data: { amount: value, providerDeduction: deduction } };
+    return { details, data: { amount: value } };
 }
 
 export function parseRejectBody(body) {
