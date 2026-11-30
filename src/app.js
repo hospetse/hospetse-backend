@@ -21,7 +21,7 @@ import { uploadFile } from './middlewares/upload-file.js';
 import { searchHostsController } from './hosts/host-search.controller.js';
 import { getCareAvailabilityController, saveCareAvailabilityController, searchCareProvidersController } from './providers/care-availability.controller.js';
 import { careDetailsController } from './providers/care-details.controller.js';
-import { createServiceRequestController } from './providers/service-request.controller.js';
+import { createServiceRequestController, decideServiceRequestController, listReceivedServiceRequestsController } from './providers/service-request.controller.js';
 import { blockPeriodController, getAgendaController, unblockDayController } from './hosts/agenda.controller.js';
 import { requireCanContract } from './middlewares/can-contract.js';
 import { requireAdmin } from './middlewares/admin-only.js';
@@ -95,6 +95,9 @@ app.post('/webhooks/stripe', express.raw({ type: 'application/json' }), stripeWe
 app.use('/api/v1', (req, res, next) =>
     (/^\/internal(\/|$)/i.test(req.path) ? requireServiceToken(req, res, next) : requireUser(req, res, next)));
 
+// A decisão é do cuidador autenticado. A guarda de contratação abaixo é para o Tutor.
+app.post('/api/v1/service-requests/:id/decision', express.json(), decideServiceRequestController);
+
 // Contratação protegida por padrão (TSK-05 #263): todo POST sob estes caminhos exige conta e perfil aptos.
 // Só o POST: consultar ou cancelar o que já existe continua liberado para quem não pode mais contratar.
 // A rotina diária (#539) fica fora: quem registra é o Host, que não contrata nada.
@@ -147,6 +150,7 @@ app.put('/api/v1/me/tutor-profile', express.json(), tutorProfileController);
 // Busca de Hosts (HSP-PBI-030-TSK-01 #476). Antes de /hosts/:id: senão "search" cai no controller de detalhes (404).
 app.get('/api/v1/hosts/search', searchHostsController);
 app.get('/api/v1/providers/search', searchCareProvidersController);
+app.get('/api/v1/providers/me/requests', listReceivedServiceRequestsController);
 app.get('/api/v1/providers/:id', careDetailsController);
 // Detalhes públicos do Host (HSP-PBI-031-TSK-01 #479). Ordem: JWT do usuário → controller (GET, sem body).
 app.get('/api/v1/hosts/:id', hostDetailsController);

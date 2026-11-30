@@ -2506,6 +2506,101 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
         '500': { $ref: '#/components/responses/InternalError' }
 
+  /api/v1/providers/me/requests:
+    get:
+      tags: [Provider]
+      operationId: listReceivedServiceRequests
+      summary: Lista solicitações pendentes recebidas pelo cuidador (#567)
+      description: |
+        Lista apenas as solicitações do Pet Sitter ou Pet Walker autenticado, ativo e aprovado.
+        A ordem é da mais antiga para a mais recente, com desempate pelo ID.
+        O bairro vem do local do serviço. Contato, endereço completo e instruções de acesso ficam privados.
+      security:
+        - userJwt: []
+      parameters:
+        - name: page
+          in: query
+          description: O deslocamento calculado com pageSize deve caber em um inteiro seguro.
+          schema: { type: integer, minimum: 1, maximum: 9007199254740991, default: 1 }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
+      responses:
+        '200':
+          description: Página de solicitações pendentes
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, page, pageSize, total]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/ReceivedServiceRequest' } }
+                  page: { type: integer }
+                  pageSize: { type: integer }
+                  total: { type: integer }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/TokenInvalid' }
+        '403': { description: Cuidador inativo ou não aprovado (PROVIDER_NOT_APPROVED), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '404': { description: Cuidador (NOT_FOUND) ou usuário (USER_NOT_FOUND) inexistente, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /api/v1/service-requests/{id}/decision:
+    post:
+      tags: [Provider]
+      operationId: decideServiceRequest
+      summary: Aceita ou recusa visita ou passeio (#567)
+      description: |
+        Apenas o cuidador destinatário, ativo e aprovado, pode decidir.
+        Aceitar reserva o horário e muda o estado para `awaiting_payment`. Recusar muda para `rejected`.
+        A decisão e a notificação do Tutor são gravadas na mesma transação.
+      security:
+        - userJwt: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [decision]
+                  properties:
+                    decision: { const: accept }
+                    confirmsMedicationResponsibility: { type: boolean, description: Deve ser true quando a solicitação incluir medicamentos. }
+                - type: object
+                  additionalProperties: false
+                  required: [decision, reason]
+                  properties:
+                    decision: { const: reject }
+                    reason: { type: string, minLength: 1, maxLength: 500, description: Motivo obrigatório após remover espaços nas pontas. }
+      responses:
+        '200':
+          description: Decisão registrada
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, status, decidedAt, rejectionReason]
+                properties:
+                  id: { type: string, format: uuid }
+                  status: { type: string, enum: [awaiting_payment, rejected] }
+                  decidedAt: { type: string, format: date-time }
+                  rejectionReason: { type: [string, 'null'] }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/TokenInvalid' }
+        '403': { description: Cuidador inativo ou não aprovado (PROVIDER_NOT_APPROVED), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '404':
+          description: Solicitação inválida, inexistente ou de outro cuidador (NOT_FOUND), ou usuário inexistente (USER_NOT_FOUND).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: Solicitação já decidida (RESERVATION_ALREADY_DECIDED), período indisponível (PERIOD_UNAVAILABLE) ou pet ocupado (PET_ALREADY_BOOKED).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
   /api/v1/checkout:
     post:
       tags: [Contratação]
@@ -3108,6 +3203,31 @@ components:
                 items: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' }
               duration: { type: string, minLength: 1, maxLength: 255 }
               method: { type: string, minLength: 1, maxLength: 255 }
+    ReceivedServiceRequest:
+      type: object
+      additionalProperties: false
+      required: [id, status, tutor, pet, startsAt, endsAt, neighborhood, totalValue, requiresMedicationConfirmation]
+      properties:
+        id: { type: string, format: uuid }
+        status: { const: requested }
+        tutor:
+          type: object
+          additionalProperties: false
+          required: [name]
+          properties:
+            name: { type: string }
+        pet:
+          type: object
+          additionalProperties: false
+          required: [id, name]
+          properties:
+            id: { type: string, format: uuid }
+            name: { type: string }
+        startsAt: { type: string, format: date-time }
+        endsAt: { type: string, format: date-time }
+        neighborhood: { type: [string, 'null'] }
+        totalValue: { type: number }
+        requiresMedicationConfirmation: { type: boolean }
     ServiceRequest:
       type: object
       additionalProperties: false
