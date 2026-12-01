@@ -7,7 +7,9 @@ import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import axios from 'axios';
 import { exportSPKI, generateKeyPair, SignJWT } from 'jose';
+import { FakeStorage } from '../../src/lib/fake-storage.js';
 import { prisma } from '../../src/lib/prisma.js';
+import { useStorage } from '../../src/lib/storage.js';
 
 try {
     process.loadEnvFile();
@@ -90,6 +92,44 @@ const day = { activities: 'Brincou no pátio 40 min', feeding: 'Comeu 200 g de r
 const register = (id, body, auth) => http.post(`/api/v1/reservations/${id}/activities`, body, auth);
 const list = (id, auth, params) => http.get(`/api/v1/reservations/${id}/activities`, { ...auth, params });
 const logs = (id) => prisma.petActivityLog.findMany({ where: { reservationId: id } });
+
+test('foto fica no item escolhido e o Tutor recebe o link temporário', async () => {
+    const storage = new FakeStorage();
+    useStorage(storage);
+    const host = await newHost();
+    const owner = await newTutor();
+    const reservation = await stay(host, owner);
+    const form = new FormData();
+    form.set('routine', JSON.stringify({ ...day, walk: 'Passeio de 20 min' }));
+    form.set('activityType', 'bath');
+    form.set('file', new Blob([new Uint8Array([0xff, 0xd8, 0xff])]), 'passeio.jpg');
+
+    const missing = await register(reservation.id, form, host.auth);
+    assert.deepStrictEqual([missing.status, missing.data.details.map(({ field }) => field)], [400, ['activityType']]);
+    assert.strictEqual(storage.objects.size, 0);
+
+    form.set('activityType', 'walk');
+    form.set('file', new Blob(['não é uma imagem'], { type: 'image/jpeg' }), 'passeio.jpg');
+    const invalid = await register(reservation.id, form, host.auth);
+    assert.deepStrictEqual([invalid.status, invalid.data.details.map(({ field }) => field)], [400, ['file']]);
+    assert.strictEqual(storage.objects.size, 0);
+
+    form.set('file', new Blob([new Uint8Array([0xff, 0xd8, 0xff])]), 'passeio.jpg');
+    const denied = await register(reservation.id, form, (await newHost()).auth);
+    assert.strictEqual(denied.status, 404);
+    assert.strictEqual(storage.objects.size, 0);
+
+    const created = await register(reservation.id, form, host.auth);
+    assert.strictEqual(created.status, 201);
+    const saved = await logs(reservation.id);
+    const key = saved.find((item) => item.activityType === 'walk').photoUrl;
+    assert.ok(key.startsWith(`reservation-activities/${reservation.id}/`));
+    assert.strictEqual(storage.objects.get(key).contentType, 'image/jpeg');
+    assert.deepStrictEqual(created.data.items.map(({ photoUrl }) => photoUrl), [null, null, null, await storage.signedUrl(key)]);
+    const listed = await list(reservation.id, owner.auth);
+    assert.strictEqual(listed.status, 200);
+    assert.deepStrictEqual(listed.data.items, created.data.items);
+});
 
 test('Host registra com a hospedagem em andamento: autoria e hora gravadas, o Tutor e o Host consultam', async () => {
     const host = await newHost();
@@ -292,7 +332,7 @@ test('id em maiúsculas é o mesmo UUID; resposta só com os campos do contrato 
     const afterIt = Date.now();
     assert.strictEqual(res.status, 201);
     assert.deepStrictEqual(Object.keys(res.data).sort(), ['items', 'registeredAt', 'reservationId']);
-    assert.ok(res.data.items.every((item) => Object.keys(item).sort().join() === 'administeredAt,description,id,registeredAt,type'));
+    assert.ok(res.data.items.every((item) => Object.keys(item).sort().join() === 'administeredAt,description,id,photoUrl,registeredAt,type'));
     const at = Date.parse(res.data.registeredAt);
     assert.ok(at >= before && at <= afterIt);
     // Nada de autor, Tutor ou Host na resposta (LGPD): só o id do registro
