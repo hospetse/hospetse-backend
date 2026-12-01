@@ -45,6 +45,8 @@ stages:
               npx prisma migrate deploy
               export CHECK_OUT_TEST_DATABASE_URL="${DATABASE_URL}?schema=checkout_545_test_ci"
               DATABASE_URL="$CHECK_OUT_TEST_DATABASE_URL" npx prisma migrate deploy
+              export SERVICE_EXECUTION_TEST_DATABASE_URL="${DATABASE_URL}?schema=service_execution_572_test_ci"
+              DATABASE_URL="$SERVICE_EXECUTION_TEST_DATABASE_URL" npx prisma migrate deploy
               npm run test:integration
             displayName: Migrations e testes de integração
 

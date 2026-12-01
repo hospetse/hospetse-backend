@@ -799,7 +799,7 @@ Na #545, Raul Jorge definiu 10% como taxa inicial provisória. A PO fixou 15% na
 
 Reservas anteriores sem taxa registrada continuam retornando `409 PLATFORM_FEE_UNAVAILABLE`. O preenchimento retroativo depende de uma decisão sobre essas reservas (#545).
 
-Para executar o teste de integração do check-out, aplique as migrations em um schema PostgreSQL local vazio com prefixo `checkout_545_test_` e configure `CHECK_OUT_TEST_DATABASE_URL` apontando para ele. O teste cria lançamentos imutáveis. Use um schema descartável para cada rodada.
+Para executar o teste de integração do check-out, aplique as migrations em um schema PostgreSQL local vazio com prefixo `checkout_545_test_` e configure `CHECK_OUT_TEST_DATABASE_URL` apontando para ele. Para a suíte de execução de visitas e passeios, use `SERVICE_EXECUTION_TEST_DATABASE_URL` com um schema separado e prefixo `service_execution_572_test_`. Ambos criam lançamentos imutáveis. Use schemas descartáveis a cada rodada.
 
 ## Estorno integral e parcial (#590)
 
