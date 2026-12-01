@@ -2325,13 +2325,14 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [items, page, pageSize, total, open]
+                required: [items, page, pageSize, total, open, role]
                 properties:
                   items: { type: array, items: { $ref: '#/components/schemas/ConversationMessage' } }
                   page: { type: integer }
                   pageSize: { type: integer }
                   total: { type: integer }
                   open: { type: boolean, description: 'Se a conversa aceita mensagem nova' }
+                  role: { type: string, enum: [tutor, host], description: 'Papel de quem pediu na conversa' }
         '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/TokenInvalid' }
         '404':
@@ -3469,10 +3470,11 @@ components:
     Conversation:
       type: object
       description: Conversa da contratação (#548)
-      required: [id, contractId, participants, open, createdAt]
+      required: [id, contractId, role, participants, open, createdAt]
       properties:
         id: { type: string, format: uuid }
         contractId: { type: string, format: uuid }
+        role: { type: string, enum: [tutor, host], description: 'Papel de quem abriu: o App mostra as mensagens desse papel como próprias' }
         participants:
           type: object
           properties:

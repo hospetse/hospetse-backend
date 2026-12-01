@@ -34,7 +34,7 @@ A autoria vem só do túnel autenticado: qualquer campo de autor no JSON é igno
 
 | `type` | Campos | Quando |
 | --- | --- | --- |
-| `joined` | `conversationId`, `open` | Depois de um `join` aceito. `open: false` = contratação concluída, recusada ou cancelada (só leitura). |
+| `joined` | `conversationId`, `open`, `role` | Depois de um `join` aceito. `open: false` = contratação concluída, recusada ou cancelada (só leitura). `role` = papel de quem entrou (`tutor` ou `host`). |
 | `message` | `conversationId`, `clientId`, `message: { id, author: { role, name }, text, sentAt }` | Para todos os túneis da sala, inclusive o autor (confirmação). A mensagem já está gravada quando chega, e o outro participante recebe uma notificação `new_message` (HSP-PBI-064), mesmo sem estar conectado. |
 | `error` | `request`, `code`, `message`, `details` | Quando um pedido é recusado. |
 
@@ -55,7 +55,7 @@ Códigos de erro:
 
 ```text
 App → { "type": "join", "conversationId": "C-1" }
-Srv → { "type": "joined", "conversationId": "C-1", "open": true }
+Srv → { "type": "joined", "conversationId": "C-1", "open": true, "role": "tutor" }
 App → { "type": "send", "conversationId": "C-1", "text": "oi", "clientId": "tmp-1" }
 Srv → { "type": "message", "conversationId": "C-1", "clientId": "tmp-1",
         "message": { "id": "…", "author": { "role": "tutor", "name": "Ana" }, "text": "oi", "sentAt": "…" } }
