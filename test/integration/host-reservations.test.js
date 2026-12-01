@@ -157,6 +157,19 @@ test('solicitações já decididas não aparecem', async () => {
     assert.strictEqual(res.data.total, 1);
 });
 
+test('aceitas e ainda não pagas aparecem em status=awaiting_payment, sem dados pessoais do Tutor', async () => {
+    const tutor = await newTutor();
+    const { service, token } = await newHost();
+    await newReservation(tutor, service);
+    const waiting = await newReservation(tutor, service, { status: 'awaiting_payment' });
+
+    const res = await list(token, { status: 'awaiting_payment' });
+
+    assert.strictEqual(res.status, 200);
+    assert.deepStrictEqual(res.data.items.map((item) => item.id), [waiting.id]);
+    assert.strictEqual(res.data.items[0].tutor.phone, undefined);
+});
+
 test('Host sem pendentes: lista vazia, mesmo com pendentes de outro Host', async () => {
     const tutor = await newTutor();
     const other = await newHost();
