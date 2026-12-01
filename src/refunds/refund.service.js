@@ -3,13 +3,15 @@ import { AppError } from '../lib/app-error.js';
 import { prisma } from '../lib/prisma.js';
 import { notify } from '../notifications/notification.service.js';
 import { getPaymentGateway } from '../payments/payment-gateway.js';
-import { refundBlock, splitRefund } from './refund-policy.js';
+import { isSplitValid, refundBlock, splitRefund } from './refund-policy.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const ZERO = new Prisma.Decimal(0);
 const invalid = (details) => new AppError('Payload inválido', 400, 'VALIDATION_ERROR', details);
 const conflict = (message, code) => new AppError(message, 409, code);
+// Uma correção anterior no líquido do prestador impede a divisão sem prejuízo a um dos lados (#589)
+const splitUnavailable = () => conflict('O líquido do prestador foi corrigido antes e não comporta a divisão proporcional do estorno', 'REFUND_SPLIT_UNAVAILABLE');
 const money = (value) => (value === null || value === undefined ? null : Number(value));
 
 // Líquido atual do prestador na contratação: o host_net do check-out mais as correções dele (#586, #590)
@@ -75,6 +77,7 @@ export async function createRefundService(admin, reservationId, data, now = new 
 
             const { net: providerNet } = await providerNetOf(tx, reservationId);
             const split = splitRefund({ refundCase: data.refundCase, paid, fee: reservation.platformFeeAmount, nights, usedNights: data.usedNights, amount: data.requestedAmount, providerNet });
+            if (!isSplitValid(split)) throw splitUnavailable();
             if (split.refund.lte(0)) throw invalid([{ field: 'usedNights', message: 'não sobra valor a estornar: todas as diárias foram usadas' }]);
 
             const request = await tx.refundRequest.create({
@@ -118,19 +121,15 @@ export async function approveRefundService(admin, id, data) {
 
         let values = { refundAmount: request.refundAmount, providerAmount: request.providerAmount, platformAmount: request.platformAmount };
         if (request.case !== 'service_problem') {
-            const details = ['amount', 'providerDeduction'].filter((field) => data[field] !== undefined)
-                .map((field) => ({ field, message: 'só em service_problem: nos outros casos vale o cálculo da #589' }));
-            if (details.length) throw invalid(details);
+            if (data.amount !== undefined) throw invalid([{ field: 'amount', message: 'só em service_problem: nos outros casos vale o cálculo da #589' }]);
         } else {
-            // Problema com o serviço concluído: o Administrador ajusta o valor e decide quanto sai do prestador (#590)
+            // Problema com o serviço concluído: o Administrador só ajusta o valor; a divisão é proporcional ao que cada
+            // lado recebeu na contratação (#589, #592)
             const amount = data.amount ?? request.refundAmount;
+            if (amount.gt(request.paidAmount)) throw invalid([{ field: 'amount', message: `até o valor pago (${request.paidAmount.toFixed(2)})` }]);
             const { net: providerNet } = await providerNetOf(tx, request.reservationId);
-            const max = Prisma.Decimal.min(amount, providerNet);
-            const details = [];
-            if (amount.gt(request.paidAmount)) details.push({ field: 'amount', message: `até o valor pago (${request.paidAmount.toFixed(2)})` });
-            if (data.providerDeduction?.gt(max)) details.push({ field: 'providerDeduction', message: `até ${max.toFixed(2)}: o menor entre o estorno e o líquido do prestador` });
-            if (details.length) throw invalid(details);
-            const split = splitRefund({ refundCase: 'service_problem', paid: request.paidAmount, amount, providerDeduction: data.providerDeduction, providerNet });
+            const split = splitRefund({ refundCase: 'service_problem', paid: request.paidAmount, fee: request.reservation.platformFeeAmount, amount, providerNet });
+            if (!isSplitValid(split)) throw splitUnavailable();
             values = { refundAmount: split.refund, providerAmount: split.provider, platformAmount: split.platform };
         }
 

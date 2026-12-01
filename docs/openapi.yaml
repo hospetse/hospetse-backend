@@ -496,7 +496,7 @@ paths:
         '403': { $ref: '#/components/responses/NotAdmin' }
         '404': { description: Contratação inexistente ou id fora do formato, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
         '409':
-          description: Já existe estorno (REFUND_ALREADY_REQUESTED), caso fora do estado ou das 48 h (REFUND_CASE_NOT_ALLOWED), prazo vencido (REFUND_DEADLINE_EXPIRED), sem pagamento aprovado (APPROVED_PAYMENT_REQUIRED) ou sem taxa registrada (PLATFORM_FEE_UNAVAILABLE)
+          description: Já existe estorno (REFUND_ALREADY_REQUESTED), caso fora do estado ou das 48 h (REFUND_CASE_NOT_ALLOWED), prazo vencido (REFUND_DEADLINE_EXPIRED), sem pagamento aprovado (APPROVED_PAYMENT_REQUIRED), sem taxa registrada (PLATFORM_FEE_UNAVAILABLE) ou líquido do prestador corrigido antes de forma que a divisão proporcional deixaria um lado negativo (REFUND_SPLIT_UNAVAILABLE)
           content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
         '500': { $ref: '#/components/responses/InternalError' }
 
@@ -537,8 +537,10 @@ paths:
       summary: Aprova o estorno e pede o refund ao Stripe (#590)
       description: |
         Uma vez por solicitação, com a própria solicitação como chave de idempotência no Stripe. Só em `service_problem` o
-        body ajusta o valor (`amount`, até o pago) e diz quanto sai do líquido do prestador (`providerDeduction`, até o menor
-        entre o estorno e esse líquido; sem ele, sai tudo do prestador). O restante fica com a plataforma.
+        body ajusta o valor (`amount`, até o pago). O Administrador não escolhe a divisão (#589): o valor sai do prestador e
+        da plataforma na proporção que cada um recebeu na contratação (em R$ 300 com taxa de R$ 45, R$ 100 tiram R$ 85 do
+        prestador e R$ 15 da plataforma). A parte do prestador é arredondada em centavos e a da plataforma é o resto, então
+        as duas somam o estorno, e nenhum lado devolve mais do que recebeu.
 
         A resposta traz o estado depois do Stripe: `refunded` (confirmado), `processing` (pendente, o webhook confirma) ou
         `failed` (recusado, nada é lançado como devolvido). Confirmado, o sistema grava o lançamento do estorno, ajusta o
@@ -557,15 +559,14 @@ paths:
               additionalProperties: false
               properties:
                 amount: { type: number, exclusiveMinimum: 0, multipleOf: 0.01 }
-                providerDeduction: { type: number, minimum: 0, multipleOf: 0.01 }
-            example: { amount: 100, providerDeduction: 85 }
+            example: { amount: 100 }
       responses:
         '200': { description: Estado depois da resposta do Stripe, content: { application/json: { schema: { $ref: '#/components/schemas/Refund' } } } }
         '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/TokenInvalid' }
         '403': { $ref: '#/components/responses/NotAdmin' }
         '404': { description: Solicitação inexistente ou id fora do formato, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
-        '409': { description: Já decidida (REFUND_ALREADY_DECIDED), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '409': { description: Já decidida (REFUND_ALREADY_DECIDED) ou divisão proporcional indisponível pelo líquido corrigido do prestador (REFUND_SPLIT_UNAVAILABLE), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
         '500': { $ref: '#/components/responses/InternalError' }
         '503': { $ref: '#/components/responses/PaymentGatewayUnavailable' }
 

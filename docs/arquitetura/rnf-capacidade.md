@@ -1,7 +1,7 @@
 # Requisitos não funcionais de capacidade
 
 **Task:** HSP-PBI-083-TSK-01 (#576). **PBI:** #575 HSP-PBI-083.
-**Status:** proposta. Os números só valem depois que a PO aprovar no card. Depois da aprovação, os RNFs entram na seção 4.5 do Documento de Requisitos (Revisão v2) na Wiki.
+**Status:** aprovada pela PO na #576 em 29/11/2026 (janela de 1 dia, pico de 10 vezes a média, metas no pico e ambiente local). Os RNFs entram na seção 4.5 do Documento de Requisitos (Revisão v2) na Wiki. O RNF-CON-06 foi aprovado como meta de arquitetura, sem ampliar o volume do Railway agora, e usa o consumo medido no teste de carga (seção 6.3).
 **Arquitetura que atende a estes RNFs:** [ADR-017](adr-017-capacidade-1m-escritas-2m-leituras.md).
 
 ## 1. Origem
@@ -121,6 +121,10 @@ Cada escrita grava em média 1 a 2 linhas, por exemplo a mensagem e a notificaç
 | Por dia (1M de escritas) | ~1 GB |
 | Espaço livre hoje | ~380 MB |
 | 30 dias (RNF-CON-06) | ~30 GB |
+
+**Medido no teste de carga (#579), aprovado pela PO na #576:** 614 a 706 bytes por escrita, ou seja, **cerca de 0,61 GB por dia**, uns **18 GB em 30 dias** e um volume de uns **23 GB** com o alerta em 80%. Esse valor substitui a estimativa de 1 KB por escrita da tabela acima.
+
+**Plano de capacidade:** o volume do Railway (500 MB) não comporta o cenário completo hoje e não é ampliado agora (sem custo novo). Ele é ampliado quando o alerta de 80% disparar ou quando houver tráfego real, com a estimativa de custo. Também fica para avaliar uma política de retenção (arquivar mensagens e logs antigos) para reduzir o volume.
 
 **É o primeiro limite que estoura:** o volume de 500 MB não aguenta nem 1 dia do cenário. O RNF-CON-06 deixa isso explícito. A ADR-017 traz as opções: aumentar o volume ou definir retenção para as tabelas que só crescem (mensagens e notificações). O tamanho real por escrita é medido na #578, comparando o `pg_total_relation_size` das tabelas antes e depois do teste.
 
