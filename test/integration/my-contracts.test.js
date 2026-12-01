@@ -106,11 +106,23 @@ test('Tutor com contratações dos três tipos recebe todas, da mais recente par
         type: 'hospedagem',
         status: 'requested',
         statusLabel: 'Aguardando aceite',
-        provider: { id: hotel.id, name: 'Hotel Aberto' },
+        provider: { id: hotel.id, name: 'Hotel Aberto', city: null, pictureUrl: null },
         pet: { id: ana.pet.id, name: 'Rex' },
         startDate: '2030-01-10',
         endDate: '2030-01-12',
         totalValue: 240.1,
+    });
+});
+
+test('prestador vem com a cidade de atendimento e a foto, para o card do App', async () => {
+    const ana = await newTutor();
+    const sitterWithCity = await newProvider('pet_sitter', 'Sitter com Cidade');
+    await prisma.provider.update({ where: { id: sitterWithCity.id }, data: { serviceCity: 'Maringá', urlPicture: 'https://exemplo.com/foto.jpg' } });
+    await newReservation(ana, sitterWithCity);
+
+    const res = await list(ana.token);
+    assert.deepStrictEqual(res.data.items[0].provider, {
+        id: sitterWithCity.id, name: 'Sitter com Cidade', city: 'Maringá', pictureUrl: 'https://exemplo.com/foto.jpg',
     });
 });
 

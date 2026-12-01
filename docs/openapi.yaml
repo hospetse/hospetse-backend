@@ -3642,7 +3642,13 @@ components:
           type: string
           description: 'Nome oficial do Glossário: Aguardando aceite, Aguardando pagamento, Confirmada, Em andamento, Concluída (checked_out e completed), Recusada ou Cancelada'
           example: Aguardando pagamento
-        provider: { type: object, properties: { id: { type: string, format: uuid }, name: { type: string } } }
+        provider:
+          type: object
+          properties:
+            id: { type: string, format: uuid }
+            name: { type: string }
+            city: { type: [string, 'null'], description: 'Cidade do endereço (hotel) ou cidade de atendimento (Pet Sitter e Pet Walker)', example: Maringá }
+            pictureUrl: { type: [string, 'null'], description: URL temporária da foto do prestador }
         pet: { type: object, properties: { id: { type: string, format: uuid }, name: { type: string } } }
         startDate: { type: string, format: date }
         endDate: { type: [string, 'null'], format: date }
