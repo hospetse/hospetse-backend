@@ -19,10 +19,12 @@ function parties(reservation) {
     return { tutorUserId: reservation.tutor.userId, hostUserId: reservation.service.provider.userId };
 }
 
-function toConversation(conversation, reservation) {
+// role é o papel de quem pediu (tutor ou host): o App decide de que lado mostrar cada mensagem por ele
+function toConversation(conversation, reservation, role) {
     return {
         id: conversation.id,
         contractId: reservation.id,
+        role,
         participants: { tutor: { name: reservation.tutor.name }, host: { name: reservation.service.provider.name } },
         open: isOpenForSending(reservation.status),
         createdAt: conversation.createdAt,
@@ -35,10 +37,11 @@ export async function openConversationService(user, reservationId) {
     const reservation = UUID.test(reservationId)
         ? await prisma.reservation.findUnique({ where: { id: reservationId }, select: PARTIES })
         : null;
-    if (!reservation || !participantRole(parties(reservation), user.id)) throw notFound('Contratação');
+    const role = reservation ? participantRole(parties(reservation), user.id) : null;
+    if (!role) throw notFound('Contratação');
 
     const existing = await prisma.conversation.findUnique({ where: { reservationId: reservation.id } });
-    if (existing) return { conversation: toConversation(existing, reservation), created: false };
+    if (existing) return { conversation: toConversation(existing, reservation, role), created: false };
 
     try {
         const conversation = await prisma.conversation.create({
@@ -50,18 +53,18 @@ export async function openConversationService(user, reservationId) {
                 status: 'human_handling',
             },
         });
-        return { conversation: toConversation(conversation, reservation), created: true };
+        return { conversation: toConversation(conversation, reservation, role), created: true };
     } catch (error) {
         if (error.code !== 'P2002') throw error;
         // Tutor e Host abriram ao mesmo tempo: o UNIQUE de reservation_id deixa uma só, e as duas aberturas recebem a mesma
         const conversation = await prisma.conversation.findUnique({ where: { reservationId: reservation.id } });
-        return { conversation: toConversation(conversation, reservation), created: false };
+        return { conversation: toConversation(conversation, reservation, role), created: false };
     }
 }
 
 // Histórico (#548). A página 1 traz as mensagens mais recentes, como num app de chat; dentro da página, da mais antiga para a mais nova.
 export async function listMessagesService(user, conversationId, { page, pageSize }) {
-    const { conversation } = await findOwnConversation(user, conversationId);
+    const { conversation, role } = await findOwnConversation(user, conversationId);
 
     const where = { conversationId: conversation.id };
     const [newestFirst, total] = await prisma.$transaction([
@@ -82,7 +85,7 @@ export async function listMessagesService(user, conversationId, { page, pageSize
         text: message.content,
         sentAt: message.sentAt,
     }));
-    return { items, page, pageSize, total, open: isOpenForSending(conversation.reservation.status) };
+    return { items, page, pageSize, total, open: isOpenForSending(conversation.reservation.status), role };
 }
 
 const TEXT_MAX = 2000;
@@ -101,8 +104,8 @@ async function findOwnConversation(user, conversationId) {
 
 // Entrar na sala da conversa (#551): só os participantes. Devolve se a conversa aceita mensagem nova.
 export async function joinConversationService(user, conversationId) {
-    const { conversation } = await findOwnConversation(user, conversationId);
-    return { conversationId: conversation.id, open: isOpenForSending(conversation.reservation.status) };
+    const { conversation, role } = await findOwnConversation(user, conversationId);
+    return { conversationId: conversation.id, open: isOpenForSending(conversation.reservation.status), role };
 }
 
 // Envio de mensagem (HSP-PBI-056-TSK-01 #551): só texto, só participante, só com a contratação aberta.

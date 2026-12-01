@@ -78,9 +78,9 @@ export function attachChat(server, { heartbeatMs = HEARTBEAT_MS } = {}) {
 
         try {
             if (request.type === 'join') {
-                const { conversationId, open } = await joinConversationService(ws.user, request.conversationId);
+                const { conversationId, open, role } = await joinConversationService(ws.user, request.conversationId);
                 join(conversationId, ws);
-                return send(ws, { type: 'joined', conversationId, open });
+                return send(ws, { type: 'joined', conversationId, open, role });
             }
             if (request.type === 'send') {
                 // Só envia quem entrou na sala: assim o próprio autor recebe a confirmação pelo mesmo caminho do outro lado
