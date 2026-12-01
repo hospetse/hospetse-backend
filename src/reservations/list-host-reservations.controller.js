@@ -2,7 +2,8 @@ import { AppError } from '../lib/app-error.js';
 import { requireHost } from '../hosts/host-policy.js';
 import { listHostReservationsService } from './list-host-reservations.service.js';
 import { checkQueryFields, isSingleValue, parsePagination } from '../lib/query.js';
-const STATUSES = ['requested', 'accepted', 'checked_in'];
+// awaiting_payment: aceitas pelo Host, esperando o pagamento do Tutor (#629)
+const STATUSES = ['requested', 'awaiting_payment', 'accepted', 'checked_in'];
 
 // GET /api/v1/me/host/reservations?status=requested&page=1&pageSize=20 (HSP-PBI-041-TSK-01 #485).
 // Ordem no app.js: JWT do usuário → este controller. O Host vem só do JWT (req.user), nunca da URL.
