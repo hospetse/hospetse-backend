@@ -1373,12 +1373,31 @@ paths:
         Só o Host responsável, com a hospedagem em andamento (`checked_in`, entre o check-in e o check-out).
         Cada campo vira um item com o mesmo `registeredAt`; o autor vem do `sub` do JWT.
         Passeio e banho são opcionais. A medicação é obrigatória quando a solicitação informou `medications`.
+        Para anexar uma foto, envie multipart/form-data. Cada registro aceita uma foto vinculada ao item indicado em `activityType`.
         Os erros de formato e os que dependem da reserva saem juntos em `details`.
       requestBody:
         required: true
         content:
           application/json:
             schema: { $ref: '#/components/schemas/ActivityInput' }
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [routine, activityType, file]
+              properties:
+                routine:
+                  type: string
+                  description: Objeto ActivityInput serializado como texto JSON.
+                  example: '{"activities":"Brincou no pátio","feeding":"Comeu ração","behavior":"Calmo"}'
+                activityType:
+                  type: string
+                  enum: [activities, feeding, behavior, walk, bath, medication]
+                  description: Tipo do item enviado em routine ao qual a foto pertence.
+                file:
+                  type: string
+                  format: binary
+                  description: Uma foto JPEG, PNG ou WebP de até 5 MB.
       responses:
         '201':
           description: Registro gravado.
@@ -1403,6 +1422,7 @@ paths:
         '409':
           description: Hospedagem fora do período entre check-in e check-out (RESERVATION_NOT_IN_PROGRESS).
         '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/StorageUnavailable' }
     get:
       tags: [Host, Contratação]
       operationId: listReservationActivities
@@ -3377,11 +3397,12 @@ components:
 
     Activity:
       type: object
-      required: [id, type, description, administeredAt, registeredAt]
+      required: [id, type, description, photoUrl, administeredAt, registeredAt]
       properties:
         id: { type: string, format: uuid }
         type: { type: string, enum: [activities, feeding, behavior, walk, bath, medication] }
         description: { type: [string, 'null'] }
+        photoUrl: { type: [string, 'null'], format: uri, description: URL temporária da foto. Nulo quando o item não tem foto. }
         administeredAt: { type: [string, 'null'], format: date-time, description: Só na medicação }
         registeredAt: { type: string, format: date-time }
 

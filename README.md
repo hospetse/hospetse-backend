@@ -140,7 +140,7 @@ docker compose -f load/docker-compose.yml down -v
 | Cadastrar pet | 5 | Acompanhamento | 15 |
 | | | Minhas contratações | 10 |
 
-- **Registrar rotina** (25% das escritas no `rnf-capacidade.md`) fica de fora até a rota existir (#539); o peso dela é dividido entre as outras escritas.
+- **Registrar rotina** (25% das escritas no `rnf-capacidade.md`) ainda está fora do script de carga. O peso dela é dividido entre as outras escritas.
 - **Erro (RNF-DES-07):** conta 5xx, timeout e falha de conexão. Respostas da regra de negócio são esperadas: 409 na solicitação e na decisão (sem vaga, período bloqueado, já decidida) e `CONVERSATION_CLOSED` no chat (a recusa durante o teste encerra a conversa).
 - **`dropped_iterations` tem que ser 0:** se o k6 descarta iterações, a proporção e a taxa não foram entregues.
 - **A máquina precisa estar livre:** o k6, a API e o banco dividem a CPU. Com a máquina ocupada (carga média acima do número de núcleos), o resultado piora e não vale como medição. Feche navegador e IDE antes da execução oficial.
@@ -800,6 +800,28 @@ Na #545, Raul Jorge definiu 10% como taxa inicial provisória. A PO fixou 15% na
 Reservas anteriores sem taxa registrada continuam retornando `409 PLATFORM_FEE_UNAVAILABLE`. O preenchimento retroativo depende de uma decisão sobre essas reservas (#545).
 
 Para executar o teste de integração do check-out, aplique as migrations em um schema PostgreSQL local vazio com prefixo `checkout_545_test_` e configure `CHECK_OUT_TEST_DATABASE_URL` apontando para ele. O teste cria lançamentos imutáveis. Use um schema descartável para cada rodada.
+
+## Rotina diária da hospedagem (#539)
+
+O anfitrião responsável registra a rotina em `POST /api/v1/reservations/{id}/activities` enquanto a reserva estiver em `checked_in`. Envie `application/json` para um registro sem foto. Para anexar uma foto, use `multipart/form-data` com estes campos:
+
+| Campo | Valor |
+| --- | --- |
+| `routine` | O mesmo objeto da requisição JSON, serializado como texto |
+| `activityType` | O tipo do item que recebe a foto, por exemplo `walk` quando `routine.walk` foi preenchido |
+| `file` | Uma imagem JPEG, PNG ou WebP de até 5 MB |
+
+O bucket é privado. O `POST` e o `GET /api/v1/reservations/{id}/activities` retornam `photoUrl` com um link temporário para o item fotografado e `null` para os demais. A consulta é permitida ao anfitrião e ao tutor da reserva. A foto também aparece na linha do tempo da contratação.
+
+| HTTP | Situação |
+| --- | --- |
+| `201` | Rotina registrada |
+| `200` | Rotina consultada |
+| `400` | Corpo, arquivo ou parâmetros inválidos |
+| `401` / `403` | JWT inválido ou usuário sem papel de anfitrião no registro |
+| `404` | Reserva inexistente ou fora do acesso do usuário |
+| `409` | Registro solicitado fora do período entre check-in e check-out |
+| `503` | Falha no armazenamento ao enviar a foto |
 
 ## Estorno integral e parcial (#590)
 
