@@ -145,8 +145,8 @@ test('Tutor e Host trocam mensagens em tempo real; ficam salvas, no histórico e
     const anaWs = await connect(ana.token);
     const hostWs = await connect(host.token);
 
-    assert.deepStrictEqual(await anaWs.ask({ type: 'join', conversationId: conversation.id }), { type: 'joined', conversationId: conversation.id, open: true });
-    assert.strictEqual((await hostWs.ask({ type: 'join', conversationId: conversation.id })).type, 'joined');
+    assert.deepStrictEqual(await anaWs.ask({ type: 'join', conversationId: conversation.id }), { type: 'joined', conversationId: conversation.id, open: true, role: 'tutor' });
+    assert.strictEqual((await hostWs.ask({ type: 'join', conversationId: conversation.id })).role, 'host');
 
     // A autoria vem do token: o campo "from" forjado é ignorado
     anaWs.send(JSON.stringify({ type: 'send', conversationId: conversation.id, text: '  oi, tudo bem?  ', clientId: 'tmp-1', from: 'Hotel X' }));
@@ -216,7 +216,7 @@ test('envio em contratação concluída, recusada ou cancelada é bloqueado com 
     for (const status of ['completed', 'rejected', 'cancelled']) {
         const { conversation } = await newConversation(ana, status);
         const anaWs = await connect(ana.token);
-        assert.deepStrictEqual(await anaWs.ask({ type: 'join', conversationId: conversation.id }), { type: 'joined', conversationId: conversation.id, open: false });
+        assert.deepStrictEqual(await anaWs.ask({ type: 'join', conversationId: conversation.id }), { type: 'joined', conversationId: conversation.id, open: false, role: 'tutor' });
         const sent = await anaWs.ask({ type: 'send', conversationId: conversation.id, text: 'ainda dá?' });
         assert.strictEqual(sent.code, 'CONVERSATION_CLOSED', status);
         assert.strictEqual(await prisma.message.count({ where: { conversationId: conversation.id } }), 0);
