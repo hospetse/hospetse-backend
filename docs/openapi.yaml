@@ -1249,14 +1249,15 @@ paths:
     get:
       tags: [Host]
       operationId: listHostReservations
-      summary: Lista reservas pendentes, confirmadas ou em andamento do Host (#485, #536)
+      summary: Lista reservas pendentes, aguardando pagamento, confirmadas ou em andamento do Host (#485, #536, #629)
       description: |
         Só as solicitações dos serviços do Host do `sub` do JWT, da mais antiga para a mais nova.
         Antes do check-in, do Tutor sai apenas o nome. O telefone e o endereço só aparecem ao Host responsável em reservas em andamento com check-in registrado.
       parameters:
         - name: status
           in: query
-          schema: { type: string, enum: [requested, accepted, checked_in], default: requested }
+          description: '`awaiting_payment` = aceitas pelo Host e ainda não pagas pelo Tutor'
+          schema: { type: string, enum: [requested, awaiting_payment, accepted, checked_in], default: requested }
         - name: page
           in: query
           schema: { type: integer, minimum: 1, default: 1 }
