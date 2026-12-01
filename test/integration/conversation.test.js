@@ -95,6 +95,8 @@ test('Tutor abre a conversa (201) e reabre a mesma (200); o Host abre a mesma', 
     assert.deepStrictEqual(first.data.participants, { tutor: { name: 'Ana' }, host: { name: 'Hotelzinho de Teste' } });
     assert.strictEqual(first.data.contractId, reservation.id);
     assert.strictEqual(first.data.open, true);
+    // Quem pede recebe o próprio papel, para o App saber de que lado mostrar cada mensagem
+    assert.strictEqual(first.data.role, 'tutor');
 
     const again = await open(ana.token, reservation.id);
     assert.strictEqual(again.status, 200);
@@ -103,6 +105,7 @@ test('Tutor abre a conversa (201) e reabre a mesma (200); o Host abre a mesma', 
     const byHost = await open(host.token, reservation.id);
     assert.strictEqual(byHost.status, 200);
     assert.strictEqual(byHost.data.id, first.data.id);
+    assert.strictEqual(byHost.data.role, 'host');
     assert.strictEqual(await prisma.conversation.count({ where: { reservationId: reservation.id } }), 1);
 });
 
@@ -179,7 +182,8 @@ test('histórico vazio e paginação inválida', async () => {
     const conversation = (await open(ana.token, (await newReservation(ana)).id)).data;
 
     const empty = await history(ana.token, conversation.id);
-    assert.deepStrictEqual(empty.data, { items: [], page: 1, pageSize: 20, total: 0, open: true });
+    assert.deepStrictEqual(empty.data, { items: [], page: 1, pageSize: 20, total: 0, open: true, role: 'tutor' });
+    assert.strictEqual((await history(host.token, conversation.id)).data.role, 'host');
 
     const invalid = await history(ana.token, conversation.id, '?pageSize=51&foo=1');
     assert.strictEqual(invalid.status, 400);

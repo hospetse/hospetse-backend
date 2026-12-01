@@ -1250,14 +1250,15 @@ paths:
     get:
       tags: [Host]
       operationId: listHostReservations
-      summary: Lista reservas pendentes, confirmadas ou em andamento do Host (#485, #536)
+      summary: Lista reservas pendentes, aguardando pagamento, confirmadas ou em andamento do Host (#485, #536, #629)
       description: |
         Só as solicitações dos serviços do Host do `sub` do JWT, da mais antiga para a mais nova.
         Antes do check-in, do Tutor sai apenas o nome. O telefone e o endereço só aparecem ao Host responsável em reservas em andamento com check-in registrado.
       parameters:
         - name: status
           in: query
-          schema: { type: string, enum: [requested, accepted, checked_in], default: requested }
+          description: '`awaiting_payment` = aceitas pelo Host e ainda não pagas pelo Tutor'
+          schema: { type: string, enum: [requested, awaiting_payment, accepted, checked_in], default: requested }
         - name: page
           in: query
           schema: { type: integer, minimum: 1, default: 1 }
@@ -2326,13 +2327,14 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [items, page, pageSize, total, open]
+                required: [items, page, pageSize, total, open, role]
                 properties:
                   items: { type: array, items: { $ref: '#/components/schemas/ConversationMessage' } }
                   page: { type: integer }
                   pageSize: { type: integer }
                   total: { type: integer }
                   open: { type: boolean, description: 'Se a conversa aceita mensagem nova' }
+                  role: { type: string, enum: [tutor, host], description: 'Papel de quem pediu na conversa' }
         '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/TokenInvalid' }
         '404':
@@ -3470,10 +3472,11 @@ components:
     Conversation:
       type: object
       description: Conversa da contratação (#548)
-      required: [id, contractId, participants, open, createdAt]
+      required: [id, contractId, role, participants, open, createdAt]
       properties:
         id: { type: string, format: uuid }
         contractId: { type: string, format: uuid }
+        role: { type: string, enum: [tutor, host], description: 'Papel de quem abriu: o App mostra as mensagens desse papel como próprias' }
         participants:
           type: object
           properties:
