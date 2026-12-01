@@ -170,8 +170,8 @@ app.post('/api/v1/reservations', express.json(), createReservationController);
 app.post('/api/v1/service-requests', express.json(), createServiceRequestController);
 app.patch('/api/v1/reservations/:id/check-in', express.json(), checkInHostReservationController);
 app.patch('/api/v1/reservations/:id/check-out', express.json(), checkOutHostReservationController);
-// Rotina diária da hospedagem (HSP-PBI-050-TSK-01 #539). Ordem: JWT do usuário → (JSON, no registro) → controller.
-app.post('/api/v1/reservations/:id/activities', express.json(), createActivitiesController);
+// Rotina diária da hospedagem (#539): JSON ou multipart quando há foto.
+app.post('/api/v1/reservations/:id/activities', express.json(), uploadFile('photo', 2), createActivitiesController);
 app.get('/api/v1/reservations/:id/activities', listActivitiesController);
 
 // Pagamento da contratação (HSP-PBI-067-TSK-01 #530). Ordem: JWT do usuário → conta e perfil aptos → JSON → controller.
